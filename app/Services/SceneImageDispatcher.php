@@ -97,8 +97,18 @@ final class SceneImageDispatcher
 
     /**
      * Characters required by a scene: everyone with a dialogue line in it plus
-     * everyone named in the image prompt or background description (matched
-     * case-insensitively), capped at MAX_REFERENCES_PER_SCENE.
+     * everyone named in the image prompt or background description, capped at
+     * MAX_REFERENCES_PER_SCENE.
+     *
+     * Name matching is case-insensitive and matches the FULL stored name as a
+     * substring ("Vernon Dursley") AND distinctive single-name tokens so the
+     * short forms the scene-plan AI actually writes also attach references:
+     * a prompt saying "Hagrid" must attach the "Rubeus Hagrid" reference
+     * sheet, "Dumbledore" the "Albus Dumbledore" one — without the reference
+     * image the generated scene cannot stay consistent with the character.
+     * Tokens shared by several characters ("Potter", "Dursley") are excluded
+     * from token matching so a mention of one family member never attaches
+     * another family member's reference.
      *
      * @return Collection<int, Character>
      */
@@ -109,15 +119,59 @@ final class SceneImageDispatcher
 
         $haystack = mb_strtolower($scene->image_prompt.' '.$scene->background_description);
 
+        $tokenUseCounts = [];
+
+        foreach ($characters as $character) {
+            foreach ($this->nameTokens($character->name) as $token) {
+                $tokenUseCounts[$token] = ($tokenUseCounts[$token] ?? 0) + 1;
+            }
+        }
+
         return $characters
-            ->filter(function (Character $character) use ($dialogueCharacterIds, $haystack): bool {
+            ->filter(function (Character $character) use ($dialogueCharacterIds, $haystack, $tokenUseCounts): bool {
                 if (in_array($character->id, $dialogueCharacterIds, true)) {
                     return true;
                 }
 
-                return $character->name !== '' && str_contains($haystack, mb_strtolower($character->name));
+                if ($character->name !== '' && str_contains($haystack, mb_strtolower($character->name))) {
+                    return true;
+                }
+
+                foreach ($this->nameTokens($character->name) as $token) {
+                    if (($tokenUseCounts[$token] ?? 0) !== 1) {
+                        continue;
+                    }
+
+                    // Word-boundary match, tolerating possessive/plural
+                    // forms ("Hagrid's", "the Dursleys' house").
+                    if (preg_match('/\b'.preg_quote($token, '/').'(?:\'s|s)?\b/iu', $haystack) === 1) {
+                        return true;
+                    }
+                }
+
+                return false;
             })
             ->take(self::MAX_REFERENCES_PER_SCENE)
             ->values();
+    }
+
+    /**
+     * Lowercase name tokens (>= 4 characters, containing a letter) usable for
+     * short-form matching.
+     *
+     * @return list<string>
+     */
+    private function nameTokens(string $name): array
+    {
+        $tokens = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower(trim($name)), -1, PREG_SPLIT_NO_EMPTY);
+
+        if ($tokens === false) {
+            return [];
+        }
+
+        return array_values(array_filter(
+            $tokens,
+            static fn (string $token): bool => mb_strlen($token) >= 4 && preg_match('/\p{L}/u', $token) === 1,
+        ));
     }
 }

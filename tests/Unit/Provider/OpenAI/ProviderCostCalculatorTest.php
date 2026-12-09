@@ -33,7 +33,7 @@ class ProviderCostCalculatorTest extends TestCase
         $this->assertSame(CostType::Actual, $computed->costType);
         $this->assertSame('2.500000', $computed->amount);
         $this->assertSame('measured_usage_x_list_rates', $computed->method);
-        $this->assertSame('openai-text-2026-10-29', $computed->rateVersion);
+        $this->assertSame('openai-text-'.config('ai.rate_version'), $computed->rateVersion);
         $this->assertSame('USD', $computed->currency);
     }
 
@@ -70,7 +70,7 @@ class ProviderCostCalculatorTest extends TestCase
         $this->assertSame(CostType::Actual, $computed->costType);
         $this->assertSame('2.180000', $computed->amount);
         $this->assertSame('measured_usage_x_list_rates', $computed->method);
-        $this->assertSame('openai-image-2026-10-29', $computed->rateVersion);
+        $this->assertSame('openai-image-'.config('ai.rate_version'), $computed->rateVersion);
     }
 
     public function test_image_usage_without_input_split_is_never_priced(): void
@@ -89,7 +89,7 @@ class ProviderCostCalculatorTest extends TestCase
         $this->assertSame(CostType::Unavailable, $computed->costType);
         $this->assertNull($computed->amount);
         $this->assertSame('image_usage_split_missing', $computed->method);
-        $this->assertSame('openai-image-2026-10-29', $computed->rateVersion);
+        $this->assertSame('openai-image-'.config('ai.rate_version'), $computed->rateVersion);
     }
 
     public function test_tts_without_usage_payload_stays_unavailable_with_pinned_version(): void
@@ -104,7 +104,7 @@ class ProviderCostCalculatorTest extends TestCase
         $this->assertSame(CostType::Unavailable, $computed->costType);
         $this->assertNull($computed->amount);
         $this->assertSame('no_usage_payload', $computed->method);
-        $this->assertSame('openai-tts-2026-10-29', $computed->rateVersion);
+        $this->assertSame('openai-tts-'.config('ai.rate_version'), $computed->rateVersion);
     }
 
     public function test_tts_usage_from_a_future_reporting_provider_is_priced(): void
@@ -199,7 +199,7 @@ class ProviderCostCalculatorTest extends TestCase
 
         $this->assertSame(CostType::Actual, $computed->costType);
         $this->assertSame('2.180000', $computed->amount);
-        $this->assertSame('openai-image-2026-10-29', $computed->rateVersion);
+        $this->assertSame('openai-image-'.config('ai.rate_version'), $computed->rateVersion);
     }
 
     public function test_provider_reported_money_takes_precedence_over_computation(): void

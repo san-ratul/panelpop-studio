@@ -198,7 +198,7 @@ class ElevenLabsTtsProviderTest extends TestCase
         $resolved = $this->resolveElevenLabs();
 
         Http::fake([
-            'api.elevenlabs.io/v1/voices' => Http::response([
+            'api.elevenlabs.io/v1/voices*' => Http::response([
                 'voices' => [
                     [
                         'voice_id' => 'voice-1',
@@ -224,6 +224,49 @@ class ElevenLabsTtsProviderTest extends TestCase
         $this->assertCount(2, $voices);
         $this->assertSame('voice-1', $voices[0]['voice_id']);
         $this->assertSame('male', $voices[0]['labels']['gender']);
+
+        // The account endpoint is fetched with the documented page_size cap.
+        Http::assertSent(fn ($request) => str_starts_with($request->url(), 'https://api.elevenlabs.io/v1/voices')
+            && $request['page_size'] === 100);
+    }
+
+    public function test_shared_voice_library_pages_are_fetched_with_numeric_pagination(): void
+    {
+        $resolved = $this->resolveElevenLabs();
+
+        Http::fake([
+            'api.elevenlabs.io/v1/shared-voices*' => Http::response([
+                'voices' => [
+                    [
+                        'voice_id' => 'shared-1',
+                        'name' => 'Caro - Podcast',
+                        'category' => 'professional',
+                        'gender' => 'female',
+                        'age' => 'young',
+                        'accent' => 'american',
+                        'use_case' => 'narrative_story',
+                        'language' => 'en',
+                        'free_users_allowed' => true,
+                        'preview_url' => 'https://storage.googleapis.com/eleven-public-cdn/caro.mp3',
+                    ],
+                ],
+                'has_more' => true,
+                'total_count' => 21027,
+            ], 200),
+        ]);
+
+        $page = $resolved->ttsAdapter()->listSharedVoicesPage(3);
+
+        $this->assertCount(1, $page['voices']);
+        $this->assertTrue($page['has_more']);
+        $this->assertSame(21027, $page['total']);
+
+        // Verified live contract (2026-11-02): deterministic numeric-page
+        // pagination with the created_date sort and page_size ≤ 100.
+        Http::assertSent(fn ($request) => str_starts_with($request->url(), 'https://api.elevenlabs.io/v1/shared-voices')
+            && $request['page'] === 3
+            && $request['page_size'] === 100
+            && $request['sort'] === 'created_date');
     }
 
     public function test_unpriced_elevenlabs_estimates_return_null_until_admin_configures(): void

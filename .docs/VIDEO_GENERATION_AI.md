@@ -108,18 +108,26 @@ story ready → POST storyboard.generate-full (owner-only)
 
 ## 6. Cost model
 
-Pre-call estimate (ledger `cost_estimate`, BudgetGuard ceiling): `clip seconds × verified per-second rate` via `RunwayCostEstimator` / `ReplicateCostEstimator` (catalog-default resolution; max $0.01 floor; unknown model ⇒ no estimate). The estimate is exact for the linear per-second models up to provider rounding. **Polls are not billed** (free status GETs). Attribution: `provider_calls.video_id` ([COST_ACCOUNTING.md](COST_ACCOUNTING.md)).
+Pre-call estimate (ledger `cost_estimate`, BudgetGuard ceiling): **the resolved clip length × verified per-second rate** — the clip the provider will actually create (supported length nearest to ≥ the scene duration, shared rule in `App\AI\Support\VideoClipDuration`), never the scene duration, priced at the video's selected resolution tier via `RunwayCostEstimator` / `ReplicateCostEstimator` (max $0.01 floor; unknown model ⇒ no estimate). The estimate is exact for the linear per-second models up to provider rounding. **Polls are not billed** (free status GETs). Attribution: `provider_calls.video_id` ([COST_ACCOUNTING.md](COST_ACCOUNTING.md)).
 
-**Worked example — 60 s video, 8 scenes × ~7.5 s ≈ 60 billed clip seconds** (duration rounding to supported lengths can add a little):
+**Clip-aligned planning (zero hold, 2026-12-09).** Scene planning receives the model's clip length (`clip_target_seconds`) and plans scenes of that length — every clip plays start-to-end, no frozen last-frame hold, no billed seconds beyond the story length.
+
+**Resolution tiers (quality floor 768p).** Models with per-resolution pricing (`ai.replicate.models[].resolutions`) expose their tiers to the UI (`VideoModelCatalog::options()`); `settings.video_resolution` (per video) → `VIDEO_RESOLUTION` (env) → `default_resolution` (catalog) selects the tier, and every pricing path uses the selected tier. Only tiers at or above the floor are listed — sub-floor tiers (hailuo 512p, seedance 480p) are never selectable.
+
+**Worked example — 60 s video, clip-aligned (10 scenes × 6 s = 60 billed clip seconds):**
 
 | Model (provider) | Estimate |
 |---|---|
+| hailuo-02 768p, Replicate ($0.045/s; $0.27 flat per 6 s clip) | ≈ **$2.70** |
+| hailuo-02 1080p, Replicate ($0.08/s; $0.48 flat per 6 s clip) | ≈ **$4.80** |
 | wan-2.5-i2v-fast 720p, Replicate ($0.068/s) | ≈ **$4.08** |
 | veo-3-fast with audio, Replicate ($0.15/s) | ≈ **$9.00** |
 | kling-v2.1 standard, Replicate ($0.05/s) | ≈ **$3.00** |
 | veo3.1_fast, Runway ($0.15/s) | ≈ **$9.00** |
 | gen4_turbo, Runway ($0.05/s) | ≈ **$3.00** |
 | Still pipeline (images + text, for comparison) | ≈ **$0.60** |
+
+With the default hailuo-02 768p tier the video cost of a 60 s project is ≈ $2.70 (down from ≈ $3.60 billed before clip-length billing). Cheaper tiers/models are gated by the parity protocol in [COST_MANAGEMENT.md](COST_MANAGEMENT.md) — cost reductions never ship below the quality floor or without a blind side-by-side pass.
 
 Voice cost (Replicate TTS): ~16,666 characters per $1 → a 60 s video with ~700 narration + dialogue characters ≈ **$0.04**. The Generate Video confirmation shows the measured video estimate plus the measurable voice estimate and labels unmeasurable parts (OpenAI TTS has no per-character figure that maps cleanly).
 

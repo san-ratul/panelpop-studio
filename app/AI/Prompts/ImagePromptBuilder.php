@@ -38,7 +38,7 @@ final class ImagePromptBuilder
     /**
      * @param  list<CharacterBrief>  $characterReferences
      */
-    public function scenePrompt(SceneBrief $scene, array $characterReferences): string
+    public function scenePrompt(SceneBrief $scene, array $characterReferences, bool $referenceImagesAttached = true): string
     {
         $parts = [trim($scene->imagePrompt)];
 
@@ -52,8 +52,13 @@ final class ImagePromptBuilder
                 $characterReferences,
             ));
 
+            // Adapters WITHOUT reference-image input (prompt-anchored
+            // consistency, e.g. the Replicate budget tier) must not pretend
+            // images were sent — they point the model at the style anchors.
             $parts[] = sprintf(
-                'Characters present: %s — keep each character\'s appearance consistent with the provided reference image(s).',
+                $referenceImagesAttached
+                    ? 'Characters present: %s — keep each character\'s appearance consistent with the provided reference image(s).'
+                    : 'Characters present: %s — keep each character\'s appearance exactly as described in the character style anchors below.',
                 $names,
             );
 

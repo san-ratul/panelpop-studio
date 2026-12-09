@@ -129,6 +129,115 @@ class ProjectTest extends TestCase
         $this->assertSame(0, Project::count());
     }
 
+    private function storySeriesPayload(array $overrides = []): array
+    {
+        return $this->validPayload([
+            'visual_style' => 'animated_2d_cartoon',
+            'settings' => [
+                'tool_preset' => 'ai-story-series',
+                'story_idea' => 'A curious robot leaves the workshop and discovers the world.',
+                'planned_episodes' => 10,
+                'story_continuity' => true,
+            ],
+            ...$overrides,
+        ]);
+    }
+
+    public function test_story_series_project_stores_its_settings_and_creates_no_videos(): void
+    {
+        $user = User::factory()->create();
+
+        $this->actingAs($user)->post('/projects', $this->storySeriesPayload());
+
+        $project = Project::query()->where('user_id', $user->id)->firstOrFail();
+
+        $this->assertSame('ai-story-series', $project->settings['tool_preset']);
+        $this->assertSame('A curious robot leaves the workshop and discovers the world.', $project->settings['story_idea']);
+        $this->assertSame(10, $project->settings['planned_episodes']);
+        $this->assertTrue((bool) $project->settings['story_continuity']);
+
+        // The planned episode count never pre-generates videos: creation
+        // must not trigger the generation pipeline.
+        $this->assertSame(0, Video::count());
+    }
+
+    public function test_story_series_requires_a_story_idea(): void
+    {
+        $user = User::factory()->create();
+
+        $response = $this->actingAs($user)->post('/projects', $this->storySeriesPayload([
+            'settings' => [
+                'tool_preset' => 'ai-story-series',
+                'planned_episodes' => 10,
+                'story_continuity' => true,
+            ],
+        ]));
+
+        $response->assertSessionHasErrors('settings.story_idea');
+        $this->assertSame(0, Project::count());
+    }
+
+    public function test_story_series_rejects_an_episode_count_outside_1_to_100(): void
+    {
+        $user = User::factory()->create();
+
+        foreach ([0, 101] as $episodes) {
+            $this->actingAs($user)->post('/projects', $this->storySeriesPayload([
+                'settings' => [
+                    'tool_preset' => 'ai-story-series',
+                    'story_idea' => 'A robot story.',
+                    'planned_episodes' => $episodes,
+                    'story_continuity' => true,
+                ],
+            ]))->assertSessionHasErrors('settings.planned_episodes');
+        }
+
+        $this->assertSame(0, Project::count());
+    }
+
+    public function test_story_series_accepts_boundary_episode_counts(): void
+    {
+        $user = User::factory()->create();
+
+        $this->actingAs($user)->post('/projects', $this->storySeriesPayload());
+        $this->actingAs($user)->post('/projects', $this->storySeriesPayload([
+            'title' => 'Second series',
+            'settings' => [
+                'tool_preset' => 'ai-story-series',
+                'story_idea' => 'A second robot story.',
+                'planned_episodes' => 100,
+                'story_continuity' => false,
+            ],
+        ]));
+
+        $this->assertSame(2, Project::count());
+    }
+
+    public function test_story_series_rejects_a_visual_style_outside_the_tool_allow_list(): void
+    {
+        config()->set('tools.tools.ai-story-series.allowed_visual_styles', ['animated_2d_cartoon']);
+
+        $user = User::factory()->create();
+
+        $response = $this->actingAs($user)->post('/projects', $this->storySeriesPayload([
+            'visual_style' => 'pixel_art',
+        ]));
+
+        $response->assertSessionHasErrors('visual_style');
+        $this->assertSame(0, Project::count());
+    }
+
+    public function test_other_tools_are_not_subject_to_story_series_validation(): void
+    {
+        $user = User::factory()->create();
+
+        $this->actingAs($user)->post('/projects', $this->validPayload());
+
+        $project = Project::query()->where('user_id', $user->id)->firstOrFail();
+
+        $this->assertNull($project->settings);
+    }
+
     public function test_owner_can_update_the_project(): void
     {
         $user = User::factory()->create();

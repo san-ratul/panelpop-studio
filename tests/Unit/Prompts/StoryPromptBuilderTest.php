@@ -45,6 +45,7 @@ class StoryPromptBuilderTest extends TestCase
                 'presentation_mode' => 'narrator',
                 'visual_style' => 'simple_2d_cartoon',
                 'language' => 'en',
+                'clip_target_seconds' => 8,
                 'characters' => [
                     ['name' => 'Robby', 'description' => 'A small round robot.'],
                 ],
@@ -65,7 +66,7 @@ class StoryPromptBuilderTest extends TestCase
     {
         $messages = $this->builder->planMessages(
             new StoryDraft('T', 'Story.'),
-            new ScenePlanConstraints(30, 2.0, ['presentation_mode' => 'speech_bubbles']),
+            new ScenePlanConstraints(30, 2.0, ['presentation_mode' => 'speech_bubbles', 'clip_target_seconds' => 8]),
         );
 
         $this->assertStringContainsString('speech bubbles', $messages['system']);
@@ -76,11 +77,36 @@ class StoryPromptBuilderTest extends TestCase
     {
         $messages = $this->builder->planMessages(
             new StoryDraft('T', 'Story.'),
-            new ScenePlanConstraints(90, 2.0, ['presentation_mode' => 'silent']),
+            new ScenePlanConstraints(90, 2.0, ['presentation_mode' => 'silent', 'clip_target_seconds' => 8]),
         );
 
-        // 90/8 = 11.25 → 11 scenes (within the 3..12 clamp).
+        // 90/8 = 11.25 → 11 scenes (within the 3..16 clamp).
         $this->assertStringContainsString('about 11 scenes', $messages['user']);
         $this->assertStringContainsString('silent', $messages['system']);
+    }
+
+    public function test_plan_prompt_scales_scene_count_to_the_model_clip_length(): void
+    {
+        $messages = $this->builder->planMessages(
+            new StoryDraft('T', 'Story.'),
+            new ScenePlanConstraints(60, 2.0, ['presentation_mode' => 'narrator', 'clip_target_seconds' => 6]),
+        );
+
+        // 60/6 = 10 zero-hold scenes of exactly one clip each.
+        $this->assertStringContainsString('about 10 scenes', $messages['user']);
+        $this->assertStringContainsString('about 6 seconds', $messages['user']);
+        $this->assertStringContainsString('no frozen hold', $messages['user']);
+    }
+
+    public function test_plan_prompt_scene_count_upper_clamp_rises_with_short_clips(): void
+    {
+        $messages = $this->builder->planMessages(
+            new StoryDraft('T', 'Story.'),
+            new ScenePlanConstraints(120, 2.0, ['presentation_mode' => 'narrator', 'clip_target_seconds' => 6]),
+        );
+
+        // 120/6 = 20 → clamped to 16 (a 6 s-clip model must still fit the
+        // whole video; the previous 3..12 clamp would have forced 8 s scenes).
+        $this->assertStringContainsString('about 16 scenes', $messages['user']);
     }
 }

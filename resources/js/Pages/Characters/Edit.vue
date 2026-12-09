@@ -33,7 +33,7 @@ const props = defineProps({
     },
     defaultVoice: {
         type: String,
-        default: 'alloy',
+        default: '',
     },
     voiceHonestyNote: {
         type: String,
@@ -42,6 +42,10 @@ const props = defineProps({
     ageSuggestion: {
         type: Object,
         default: null,
+    },
+    voiceCatalogProvider: {
+        type: String,
+        default: '',
     },
 });
 
@@ -153,106 +157,140 @@ function submit() {
             </Link>
         </div>
 
-        <form
-            class="mt-6 max-w-xl space-y-4 rounded-lg border border-gray-200 bg-white p-6"
-            @submit.prevent="submit"
-        >
-            <TextInput
-                id="name"
-                v-model="form.name"
-                type="text"
-                label="Name"
-                required
-                maxlength="120"
-                :error="form.errors.name"
-            />
-            <TextArea
-                id="description"
-                v-model="form.description"
-                label="Description"
-                rows="3"
-                required
-                :error="form.errors.description"
-            />
-            <div class="grid grid-cols-2 gap-3">
+        <div class="mt-6 flex flex-col gap-6 xl:flex-row xl:items-start">
+            <form
+                class="w-full space-y-4 rounded-lg border border-gray-200 bg-white p-6 xl:min-w-0 xl:flex-1"
+                @submit.prevent="submit"
+            >
                 <TextInput
-                    id="age_years"
-                    v-model="form.age_years"
-                    type="number"
-                    label="Age (years)"
-                    min="1"
-                    max="120"
-                    description="Explicit metadata used to suggest a voice — never inferred from the name."
-                    :error="form.errors.age_years"
+                    id="name"
+                    v-model="form.name"
+                    type="text"
+                    label="Name"
+                    required
+                    maxlength="120"
+                    :error="form.errors.name"
                 />
-                <SelectInput
-                    id="gender"
-                    v-model="form.gender"
-                    label="Voice casting"
-                    description="Explicit metadata used to suggest a voice."
-                    :error="form.errors.gender"
+                <TextArea
+                    id="description"
+                    v-model="form.description"
+                    label="Description"
+                    rows="3"
+                    required
+                    :error="form.errors.description"
+                />
+                <div class="grid grid-cols-2 gap-3">
+                    <TextInput
+                        id="age_years"
+                        v-model="form.age_years"
+                        type="number"
+                        label="Age (years)"
+                        min="1"
+                        max="120"
+                        description="Explicit metadata used to suggest a voice — never inferred from the name."
+                        :error="form.errors.age_years"
+                    />
+                    <SelectInput
+                        id="gender"
+                        v-model="form.gender"
+                        label="Voice casting"
+                        description="Explicit metadata used to suggest a voice."
+                        :error="form.errors.gender"
+                    >
+                        <option value="">
+                            Unspecified
+                        </option>
+                        <option value="female">
+                            Female-sounding voice
+                        </option>
+                        <option value="male">
+                            Male-sounding voice
+                        </option>
+                        <option value="neutral">
+                            Neutral voice
+                        </option>
+                    </SelectInput>
+                </div>
+                <div
+                    v-if="suggestion"
+                    class="rounded-md border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-800"
                 >
-                    <option value="">
-                        Unspecified
-                    </option>
-                    <option value="female">
-                        Female-sounding voice
-                    </option>
-                    <option value="male">
-                        Male-sounding voice
-                    </option>
-                    <option value="neutral">
-                        Neutral voice
-                    </option>
-                </SelectInput>
-            </div>
-            <div
-                v-if="suggestion"
-                class="rounded-md border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-800"
-            >
-                <p>{{ suggestion.note }}</p>
-                <button
-                    v-if="suggestion.voice || suggestion.style_preset"
-                    type="button"
-                    class="mt-2 text-xs font-semibold text-indigo-700 underline hover:text-indigo-900"
-                    @click="applySuggestion"
-                >
-                    Apply suggestion to the voice form
-                </button>
-            </div>
-            <TextArea
-                id="consistency_notes"
-                v-model="form.consistency_notes"
-                label="Consistency notes (style anchors)"
-                rows="2"
-                :error="form.errors.consistency_notes"
-            />
+                    <p>{{ suggestion.note }}</p>
+                    <button
+                        v-if="suggestion.voice || suggestion.style_preset"
+                        type="button"
+                        class="mt-2 text-xs font-semibold text-indigo-700 underline hover:text-indigo-900"
+                        @click="applySuggestion"
+                    >
+                        Apply suggestion to the voice form
+                    </button>
+                </div>
+                <TextArea
+                    id="consistency_notes"
+                    v-model="form.consistency_notes"
+                    label="Consistency notes (style anchors)"
+                    rows="2"
+                    :error="form.errors.consistency_notes"
+                />
 
-            <fieldset class="space-y-3 rounded-md border border-gray-200 bg-gray-50 p-4">
-                <legend class="px-1 text-sm font-semibold text-gray-700">
-                    Voice for dialogue audio
-                </legend>
-                <p class="text-sm text-gray-600">
-                    Used whenever this character speaks a dialogue line. Leave the voice
-                    empty to use the provider default ({{ defaultVoice }}). {{ voiceHonestyNote }}
+                <fieldset class="space-y-3 rounded-md border border-gray-200 bg-gray-50 p-4">
+                    <legend class="px-1 text-sm font-semibold text-gray-700">
+                        Voice for dialogue audio
+                    </legend>
+                    <p class="text-sm text-gray-600">
+                        Used whenever this character speaks a dialogue line. Leave the voice
+                        empty to use the provider default ({{ defaultVoice }}). {{ voiceHonestyNote }}
+                    </p>
+                    <CharacterVoicePicker
+                        v-model:voice="form.voice"
+                        v-model:style="form.style"
+                        :project-id="project.id"
+                        :voice-groups="voiceGroups"
+                        :style-presets="stylePresets"
+                        :default-voice="defaultVoice"
+                        :catalog-provider="voiceCatalogProvider"
+                        :initial-voice-label="character.voice_label ?? ''"
+                    />
+                    <FieldError :error="form.errors['voice_config.voice'] || form.errors['voice_config.instructions'] || form.errors.voice_config" />
+                </fieldset>
+
+                <BaseButton
+                    type="submit"
+                    :disabled="form.processing"
+                >
+                    Save changes
+                </BaseButton>
+            </form>
+
+            <aside
+                v-if="character.reference_image_url || character.consistency_notes"
+                class="w-full space-y-3 rounded-lg border border-gray-200 bg-white p-6 xl:sticky xl:top-8 xl:w-80 xl:shrink-0"
+            >
+                <h2 class="font-semibold text-gray-900">
+                    {{ character.name }}
+                </h2>
+                <div class="overflow-hidden rounded-md border border-gray-200 bg-gray-50">
+                    <img
+                        v-if="character.reference_image_url"
+                        :src="character.reference_image_url"
+                        :alt="`${character.name} reference image`"
+                        class="max-h-96 w-full object-contain"
+                    >
+                </div>
+                <p
+                    v-if="character.reference_image_url"
+                    class="text-xs text-gray-500"
+                >
+                    Current reference image used to keep this character consistent across scenes.
                 </p>
-                <CharacterVoicePicker
-                    v-model:voice="form.voice"
-                    v-model:style="form.style"
-                    :project-id="project.id"
-                    :voice-groups="voiceGroups"
-                    :style-presets="stylePresets"
-                    :default-voice="defaultVoice"
-                />
-                <FieldError :error="form.errors['voice_config.voice'] || form.errors['voice_config.instructions'] || form.errors.voice_config" />
-            </fieldset>
-
-            <BaseButton
-                type="submit"
-                :disabled="form.processing"
-            >
-                Save changes
-            </BaseButton>
-        </form>
+                <p
+                    v-if="character.consistency_notes"
+                    class="text-sm text-gray-600"
+                >
+                    <span class="font-semibold text-gray-700">Consistency notes: </span>
+                    {{ character.consistency_notes }}
+                </p>
+            </aside>
+        </div>
     </AppLayout>
 </template>

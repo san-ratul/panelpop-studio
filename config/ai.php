@@ -13,6 +13,7 @@ use App\AI\Providers\OpenAI\OpenAIImageProvider;
 use App\AI\Providers\OpenAI\OpenAITextProvider;
 use App\AI\Providers\OpenAI\OpenAITtsProvider;
 use App\AI\Providers\Replicate\ReplicateCostEstimator;
+use App\AI\Providers\Replicate\ReplicateImageProvider;
 use App\AI\Providers\Replicate\ReplicateTtsProvider;
 use App\AI\Providers\Replicate\ReplicateVideoProvider;
 use App\AI\Providers\Runway\RunwayCostEstimator;
@@ -30,7 +31,10 @@ return [
     // 2026-10-29: re-verified against the official pricing page; added
     // gpt-image-2.5-sunburst (previously unpriced — real calls were recorded
     // with no rate) and verified cached_input rates for the text models.
-    'rate_version' => env('PROVIDER_RATE_VERSION', '2026-10-29'),
+    // 2026-12-09: video models gain per-resolution pricing (>= 768p only —
+    // a hard quality floor; sub-768p tiers are never listed) and scene-video
+    // estimates bill the resolved clip length instead of the scene duration.
+    'rate_version' => env('PROVIDER_RATE_VERSION', '2026-12-09'),
 
     'credential_store' => env('PROVIDER_CREDENTIAL_STORE', 'env'),
 
@@ -81,7 +85,12 @@ return [
             'api_key' => env('IMAGE_API_KEY'),
         ],
         'tts' => [
-            'provider' => env('TTS_PROVIDER'),
+            // Voice generation defaults to ElevenLabs (primary voice-quality
+            // provider, verified 2026-11-02): narration, dialogue and voice
+            // previews are synthesized from the synced ElevenLabs voice
+            // library. OpenAI/Replicate TTS remain available ONLY as an
+            // explicit override via TTS_PROVIDER or Settings → AI Providers.
+            'provider' => env('TTS_PROVIDER', 'elevenlabs'),
             'model' => env('TTS_MODEL'),
             'api_key' => env('TTS_API_KEY'),
         ],
@@ -93,6 +102,9 @@ return [
         'video' => [
             'provider' => env('VIDEO_PROVIDER'),
             'model' => env('VIDEO_MODEL'),
+            // Default clip resolution (product quality floor: never below
+            // 768p). Per-video settings still override this.
+            'resolution' => env('VIDEO_RESOLUTION'),
             'api_key' => env('VIDEO_API_KEY'),
         ],
     ],
@@ -130,11 +142,14 @@ return [
             // pipeline downloads immediately), per-output USD pricing.
             // Primary scene-video + youthful-voice provider; see
             // .docs/VIDEO_GENERATION_AI.md and .docs/VOICE_WORKFLOW.md.
+            // The image capability is the PARITY-GATED budget tier
+            // (prompt-anchored consistency) — OpenAI stays the default.
             'label' => 'Replicate',
-            'capabilities' => ['video', 'tts'],
+            'capabilities' => ['video', 'tts', 'image'],
             'adapters' => [
                 'video' => ReplicateVideoProvider::class,
                 'tts' => ReplicateTtsProvider::class,
+                'image' => ReplicateImageProvider::class,
             ],
         ],
         'elevenlabs' => [
@@ -202,6 +217,8 @@ return [
             'max_output_tokens_story' => max(256, (int) env('OPENAI_MAX_OUTPUT_TOKENS_STORY', 4000)),
             'max_output_tokens_plan' => max(256, (int) env('OPENAI_MAX_OUTPUT_TOKENS_PLAN', 6000)),
             'max_output_tokens_metadata' => max(256, (int) env('OPENAI_MAX_OUTPUT_TOKENS_METADATA', 1000)),
+            // Safety Prompt Recovery: rewritten image prompts are short.
+            'max_output_tokens_safety_rewrite' => max(256, (int) env('OPENAI_MAX_OUTPUT_TOKENS_SAFETY_REWRITE', 1000)),
         ],
 
         // Verified list pricing, USD per 1M tokens. First verified
@@ -483,10 +500,15 @@ return [
         // prompt_dialogue models render quoted dialogue natively; silent
         // models carry no speech. default_usd_per_second prices the
         // catalog-default resolution.
+        // All model version pins RE-VERIFIED against the live Replicate API
+        // on 2026-11-02 (GET /models/{owner}/{name} → latest_version.id): the
+        // previously pinned hashes predated the current model versions and
+        // wan-2.5-i2v-fast's pinned hash was rejected by the API outright
+        // ("The specified version does not exist").
         'models' => [
             'wan-video/wan-2.5-i2v-fast' => [
-                'label' => 'Wan 2.5 I2V Fast — audio-input lip sync (default)',
-                'version' => '89a2696cf16b9aa6536d766585e0fc3a5c6f8082cd7eeb2f89f2bf88eb28d4af',
+                'label' => 'Wan 2.5 I2V Fast — audio-input lip sync',
+                'version' => '66226b38d223f8ac7a81aa33b8519759e300c2f9818a215e32900827ad6d2db5',
                 'image_input' => 'image',
                 'audio' => true,
                 'lip_sync' => 'audio_input',
@@ -494,11 +516,17 @@ return [
                 'durations' => [5, 10],
                 'resolution' => '720p',
                 'default_usd_per_second' => 0.068,
-                'notes' => 'Cheapest audio-capable i2v. 720p $0.068/s, 1080p $0.102/s. Aspect ratio follows the input image. Audio input: wav/mp3 3–30 s ≤ 15 MB — the clip lip-syncs to it.',
+                // BROKEN at the pinned current version (verified 2026-11-02):
+                // every prediction — including the model's minimal documented
+                // input — fails within seconds with the model-side error
+                // "An error occurred while processing your request (E002)".
+                // Do not select until Replicate/wan-video publishes a working
+                // version.
+                'notes' => 'Currently failing model-side (E002) at the latest published version.',
             ],
             'google/veo-3-fast' => [
                 'label' => 'Veo 3 Fast — native speech from prompt',
-                'version' => '3bdde0926a1e1b4b5c386200743ce12ccee7998402d53cc5560535abde33bbc9',
+                'version' => '368d4063e21ecf73746b8e6d27989837d97ba07b5eca43a4e5488c852e10c2ec',
                 'image_input' => 'image',
                 'audio' => true,
                 'lip_sync' => 'prompt_dialogue',
@@ -509,8 +537,8 @@ return [
                 'notes' => 'With audio $0.15/s, generate_audio=false $0.10/s. Explicit aspect_ratio (9:16). Speech rendered from quoted dialogue in the prompt — staging must verify quality.',
             ],
             'kwaivgi/kling-v2.1' => [
-                'label' => 'Kling v2.1 Standard — silent',
-                'version' => '4212c7e814e9b78e5b5b56b4e0af89e4144ca5dd72bde6af747c76997c6865b3',
+                'label' => 'Kling v2.1 Standard — DISCONTINUED upstream',
+                'version' => 'daad218feb714b03e2a1ac445986aebb9d05243cd00da2af17be2e4049f48f69',
                 'image_input' => 'start_image',
                 'audio' => false,
                 'lip_sync' => 'none',
@@ -520,11 +548,14 @@ return [
                 // resolution field — null means the adapter sends none.
                 'resolution' => null,
                 'default_usd_per_second' => 0.05,
-                'notes' => 'Silent clip; dialogue stays on the TTS overlay. Standard $0.05/s, Pro $0.09/s. Aspect ratio follows the (required) start image.',
+                // DISCONTINUED (verified 2026-11-02): accepted predictions
+                // fail upstream with "The model 'kling-v2-1' has been
+                // discontinued and is no longer available."
+                'notes' => 'DISCONTINUED upstream — predictions fail with error 1203. Do not select.',
             ],
             'bytedance/seedance-1-pro' => [
                 'label' => 'Seedance 1 Pro — silent',
-                'version' => 'c000db2c4c1959ce8514f5f3a1939c5b4d9c9b3d008e58a28a7f2eb17f7c645c',
+                'version' => 'a5fd550893da3b6f67997812759065652454ddaca10e96b83b59cbae1814cb36',
                 'image_input' => 'image',
                 'audio' => false,
                 'lip_sync' => 'none',
@@ -535,23 +566,56 @@ return [
                 'notes' => 'Silent clip; dialogue stays on the TTS overlay. 480p $0.03/s, 720p $0.06/s, 1080p $0.15/s. Aspect ratio follows the input image.',
             ],
             'minimax/hailuo-02' => [
-                'label' => 'Hailuo-02 (MiniMax) — silent',
-                'version' => 'e07720151cb4b8ec44aeddbc52c51429b87dbdbf299b69f5c80c67f09d29f72b',
+                'label' => 'Hailuo-02 (MiniMax) — silent (default)',
+                'version' => 'baaadb886e09b1e711387e270d841930e8253f08775bc6cb176580658f0f2fd9',
                 'image_input' => 'first_frame_image',
                 'audio' => false,
                 'lip_sync' => 'none',
                 'explicit_aspect' => false,
                 'durations' => [6],
+                // Product quality floor: ONLY resolutions >= 768p are
+                // listed/selectable — cheaper sub-floor tiers (512p) are
+                // deliberately absent from this catalog.
+                'resolutions' => [
+                    '768p' => 0.045,
+                    '1080p' => 0.08,
+                ],
+                'default_resolution' => '768p',
                 'resolution' => '768p',
                 'default_usd_per_second' => 0.045,
-                'notes' => 'Silent clip; dialogue stays on the TTS overlay. FLAT per-clip pricing: 512p $0.10/$0.15, 768p $0.27/$0.45, 1080p $0.48 (6 s/10 s; 10 s only 768p). The per-second figure is the 768p 6 s clip ÷ 6 s.',
+                // VERIFIED WORKING 2026-11-02 with a real end-to-end
+                // prediction (submitted → succeeded → MP4 output).
+                'notes' => 'Silent clip; dialogue stays on the TTS overlay. FLAT per-clip pricing at 768p: $0.27 (6 s) / $0.45 (10 s); 1080p $0.48 (6 s only). The per-second figures above are the flat clip price ÷ clip seconds. Sub-768p tiers exist upstream but are excluded by the product quality floor.',
             ],
         ],
 
         // Default model when neither video settings nor env specify one:
-        // the cheapest audio-capable image-to-video model (evidence-based
-        // selection recorded in VIDEO_GENERATION_AI.md section 2b).
-        'default_model' => env('VIDEO_MODEL', 'wan-video/wan-2.5-i2v-fast'),
+        // the cheapest VERIFIED-WORKING model (re-verified 2026-11-02 with a
+        // real end-to-end prediction; the previous default wan-2.5-i2v-fast
+        // fails model-side at its current version — see its notes).
+        'default_model' => env('VIDEO_MODEL', 'minimax/hailuo-02'),
+
+        // Budget cartoon-still image tier (PARITY-GATED — COST_MANAGEMENT.md):
+        // prompt-anchored character consistency only (no reference-image
+        // editing endpoint). The version pin and the verified per-image rate
+        // MUST be filled in from the verification run before this tier is
+        // selected; an empty version pin is REFUSED by the adapter, and the
+        // PricingEngine refuses unpriced models. OpenAI (gpt-image-2.5-flare)
+        // stays the default image provider until the blind side-by-side gate
+        // passes.
+        'image' => [
+            'default_model' => env('REPLICATE_IMAGE_MODEL', 'black-forest-labs/flux-schnell'),
+            'version' => env('REPLICATE_IMAGE_VERSION', ''),
+            // Verified per-image USD price — filled from the verification
+            // run (never guessed).
+            'price_per_image' => env('REPLICATE_IMAGE_PRICE_PER_IMAGE'),
+            'aspect_character' => env('REPLICATE_IMAGE_ASPECT_CHARACTER', '1:1'),
+            'aspect_scene' => env('REPLICATE_IMAGE_ASPECT_SCENE', '9:16'),
+            'output_format' => env('REPLICATE_IMAGE_OUTPUT_FORMAT', 'png'),
+            'sync_wait_seconds' => (int) env('REPLICATE_IMAGE_SYNC_WAIT_SECONDS', 60),
+            'poll_interval_seconds' => (int) env('REPLICATE_IMAGE_POLL_INTERVAL_SECONDS', 2),
+            'poll_timeout_seconds' => (int) env('REPLICATE_IMAGE_POLL_TIMEOUT_SECONDS', 120),
+        ],
 
         // Text-to-speech: minimax/speech-02-turbo (VERIFIED 2026-11-01).
         // Billing: "$0.06 per thousand input tokens" (token_input_count;

@@ -48,4 +48,26 @@ final class ToolRegistry
 
         return is_array($tool) ? $tool : null;
     }
+
+    /**
+     * Visual styles the tool allows; null means "every catalog style".
+     *
+     * @return list<string>|null
+     */
+    public static function allowedVisualStyles(string $slug): ?array
+    {
+        $allowed = self::find($slug)['allowed_visual_styles'] ?? null;
+
+        if (! is_array($allowed)) {
+            return null;
+        }
+
+        return array_values(array_map(static fn (mixed $style): string => (string) $style, $allowed));
+    }
+
+    /** Whether the tool is a multi-episode story-series workflow. */
+    public static function isStorySeries(string $slug): bool
+    {
+        return (bool) (self::find($slug)['story_series'] ?? false);
+    }
 }

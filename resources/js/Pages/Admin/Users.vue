@@ -2,6 +2,7 @@
 import { usePage, useForm, router } from '@inertiajs/vue3';
 import { computed, ref } from 'vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
+import TextInput from '@/Components/Form/TextInput.vue';
 import { createRouteResolver } from '@/route.js';
 
 const props = defineProps({
@@ -90,25 +91,21 @@ function submit(user) {
                         <tr v-if="adjusting === user.id">
                             <td colspan="6" class="bg-gray-50 px-4 py-3">
                                 <form class="flex flex-wrap items-end gap-3" @submit.prevent="submit(user)">
-                                    <div>
-                                        <label class="mb-1 block text-xs font-medium text-gray-700" :for="`credits-${user.id}`">Credits (signed)</label>
-                                        <input
-                                            :id="`credits-${user.id}`"
-                                            v-model="form.credits"
-                                            type="number"
-                                            step="1"
-                                            class="block w-36 rounded-lg border-gray-300 text-sm shadow-sm"
-                                        />
-                                    </div>
-                                    <div class="min-w-64 flex-1">
-                                        <label class="mb-1 block text-xs font-medium text-gray-700" :for="`reason-${user.id}`">Reason (audited)</label>
-                                        <input
-                                            :id="`reason-${user.id}`"
-                                            v-model="form.reason"
-                                            type="text"
-                                            class="block w-full rounded-lg border-gray-300 text-sm shadow-sm"
-                                        />
-                                    </div>
+                                    <TextInput
+                                        :id="`credits-${user.id}`"
+                                        v-model="form.credits"
+                                        type="number"
+                                        label="Credits (signed)"
+                                        step="1"
+                                        class="w-36"
+                                    />
+                                    <TextInput
+                                        :id="`reason-${user.id}`"
+                                        v-model="form.reason"
+                                        type="text"
+                                        label="Reason (audited)"
+                                        class="min-w-64 flex-1"
+                                    />
                                     <button
                                         type="submit"
                                         class="inline-flex items-center rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"

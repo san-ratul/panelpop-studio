@@ -33,6 +33,19 @@
 - **AI music** — optional; disabled unless selected (D-007).
 - **FFmpeg** — CPU/time only, no API cost: minutes of CPU per render at 1080×1920; intermediates temporarily consume disk (cleanup mandatory — [VIDEO_RENDERING.md](VIDEO_RENDERING.md)). Storage grows with retained artifacts; thumbnail + final MP4 are long-lived, intermediates are not.
 
+## Scene-video cost mechanics (verified 2026-12-09)
+
+- **Bill the clip, not the scene.** The pre-call estimate, credit hold, and daily-budget check price the clip length the model will actually create (the supported length nearest to ≥ the scene duration, shared rule in `App\AI\Support\VideoClipDuration`), never the scene duration — a longer scene is covered by a last-frame hold in the render and must not be billed as extra provider seconds.
+- **Clip-aligned planning (zero hold).** Scene planning receives the video model's clip length (`clip_target_seconds`) and targets scenes of that length, so each animation clip plays start-to-end with no frozen hold and no wasted provider seconds.
+- **Resolution tiers are priced per tier.** `ai.*.models` entries carry a `resolutions` map (label → USD/s) and a `default_resolution`; a per-video setting (`settings.video_resolution` → `VIDEO_RESOLUTION` env → catalog default) selects the tier, and every estimator path (`VideoModelCatalog::usdPerSecondFor`, `PricingEngine`, `StageEstimator`, pipeline pre-flight) prices the selected tier.
+- **Hard quality floor.** Only tiers at or above the floor (768p) are listed in the catalog; sub-floor tiers (hailuo 512p, seedance 480p) are deliberately absent so no setting can select them.
+- **Parity gate for cheaper models.** A cheaper motion/image model ships only after a blind side-by-side against the current output is indistinguishable (motion smoothness, character identity across scenes, artifacts). Record the verdict + verified rate in the catalog notes; a failed gate keeps the current configuration.
+
+## Budget image tier (parity-gated)
+
+- The Replicate image capability (`ai.replicate.image`) provides a low-cost cartoon-still tier with **prompt-anchored character consistency only** (no reference-image editing endpoint): the composed scene prompt embeds each character's style anchors instead of reference images.
+- The adapter refuses to run with an unpinned version and the pricing engine refuses an unpriced `price_per_image` — both gates force the verification run (rate + blind comparison) before the tier can be selected. OpenAI (`gpt-image-2.5-flare`, images/edits with reference images) remains the default until the gate passes.
+
 ## Operational practices
 
 - Prefer "preview plan before batch image generation" UX so the user fixes prompts before paying for images.

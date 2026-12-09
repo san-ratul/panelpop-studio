@@ -2,6 +2,8 @@
 
 namespace App\AI\Support;
 
+use App\Models\ElevenLabsVoice;
+
 /**
  * UI catalog for the documented OpenAI createSpeech built-in voices
  * (verified 2026-10-28; re-audited 2026-10-31) and speech style presets.
@@ -95,47 +97,60 @@ final class VoiceCatalog
     ];
 
     /**
+     * Upper bound for how many synced ElevenLabs voices the compact static
+     * list offers. The provider library holds tens of thousands of voices —
+     * a select cannot carry them all, so account voices come first and the
+     * full searchable library stays in the voice-library picker.
+     */
+    private const ELEVENLABS_SELECT_LIMIT = 300;
+
+    /**
      * Voice options grouped for the UI (female / male / neutral / other),
-     * restricted to the voices configured in config/ai.php. Provider-aware:
-     * the configured TTS provider decides which catalog is offered (OpenAI
-     * built-ins vs Replicate/MiniMax system voice_ids). Empty groups are
-     * omitted.
+     * restricted to the voices the CONFIGURED TTS provider offers:
+     * elevenlabs → the synced provider voice library (voice_ids), replicate
+     * → MiniMax system voice_ids, openai → documented built-ins. Unknown or
+     * unconfigured providers offer NO fabricated list (empty). Empty groups
+     * are omitted.
      *
      * @return list<array{label: string, options: list<array{value: string, label: string}>}>
      */
-    public static function voiceGroups(): array
+    public static function voiceGroups(?string $provider = null): array
     {
-        $provider = (string) config('ai.env.tts.provider');
+        $provider ??= (string) config('ai.env.tts.provider');
 
-        if ($provider === 'replicate') {
-            $configured = array_values(array_filter(
-                (array) config('ai.replicate.tts.voices', []),
-                static fn (mixed $voice): bool => is_string($voice) && trim($voice) !== '',
-            ));
-
-            return self::groupVoices($configured, self::REPLICATE_VOICE_META);
-        }
-
-        $configured = array_values(array_filter(
-            (array) config('ai.openai.tts.voices', []),
-            static fn (mixed $voice): bool => is_string($voice) && trim($voice) !== '',
-        ));
-
-        return self::groupVoices($configured, self::VOICE_META);
+        return match ($provider) {
+            'replicate' => self::groupVoices(
+                array_values(array_filter(
+                    (array) config('ai.replicate.tts.voices', []),
+                    static fn (mixed $voice): bool => is_string($voice) && trim($voice) !== '',
+                )),
+                self::REPLICATE_VOICE_META,
+            ),
+            'elevenlabs' => self::elevenLabsVoiceGroups(),
+            'openai' => self::groupVoices(
+                array_values(array_filter(
+                    (array) config('ai.openai.tts.voices', []),
+                    static fn (mixed $voice): bool => is_string($voice) && trim($voice) !== '',
+                )),
+                self::VOICE_META,
+            ),
+            default => [],
+        };
     }
 
     /**
      * Default voice id for the CONFIGURED TTS provider.
      */
-    public static function defaultVoice(): string
+    public static function defaultVoice(?string $provider = null): string
     {
-        if ((string) config('ai.env.tts.provider') === 'replicate') {
-            $default = config('ai.replicate.tts.default_voice');
+        $provider ??= (string) config('ai.env.tts.provider');
 
-            return is_string($default) && $default !== '' ? $default : '';
-        }
-
-        $default = config('ai.openai.tts.default_voice');
+        $default = match ($provider) {
+            'replicate' => config('ai.replicate.tts.default_voice'),
+            'elevenlabs' => config('ai.elevenlabs.default_voice'),
+            'openai' => config('ai.openai.tts.default_voice'),
+            default => null,
+        };
 
         return is_string($default) && $default !== '' ? $default : '';
     }
@@ -145,13 +160,107 @@ final class VoiceCatalog
      * picker (VOICES honesty rules): never advertise a child voice that the
      * configured provider cannot actually produce.
      */
-    public static function honestyNote(): string
+    public static function honestyNote(?string $provider = null): string
     {
-        if ((string) config('ai.env.tts.provider') === 'replicate') {
+        $provider ??= (string) config('ai.env.tts.provider');
+
+        if ($provider === 'replicate') {
             return 'Youthful-leaning system voices are offered for young characters. Their labels say "unverified" until real samples confirm the child-likeness — always preview the voice before relying on it.';
         }
 
+        if ($provider === 'elevenlabs') {
+            return 'Pick any voice from the synced provider library (preview it first). Voices marked "Paid tier" may be restricted by the provider for free plans; voices in your account list are always usable. Style presets are recorded with the character but the ElevenLabs adapter applies voice settings only — the preview confirms the real result.';
+        }
+
         return 'The built-in voices have no child voice — pick any voice plus a "Youthful" style to bias the delivery toward a childlike performance (adult voice, childlike delivery).';
+    }
+
+    /**
+     * Groups the SYNCED ElevenLabs voice library for the compact voice
+     * list: the provider catalog is the only source (never hardcoded) —
+     * account voices (always usable) come first, then shared-library
+     * voices, capped at ELEVENLABS_SELECT_LIMIT so a select stays usable.
+     * The full searchable library lives in the voice-library picker.
+     *
+     * @return list<array{label: string, options: list<array{value: string, label: string}>}>
+     */
+    private static function elevenLabsVoiceGroups(): array
+    {
+        $voices = ElevenLabsVoice::query()
+            ->orderByRaw("source = 'account' desc")
+            ->orderBy('name')
+            ->limit(self::ELEVENLABS_SELECT_LIMIT)
+            ->get();
+
+        $buckets = [
+            'female' => [],
+            'male' => [],
+            'neutral' => [],
+        ];
+        $other = [];
+
+        foreach ($voices as $voice) {
+            $labelParts = array_filter([
+                $voice->name,
+                $voice->accent !== null ? str_replace('_', ' ', $voice->accent) : null,
+                $voice->use_case !== null ? str_replace('_', ' ', $voice->use_case) : null,
+            ]);
+
+            $label = implode(' — ', $labelParts);
+
+            if ($voice->source !== 'account' && ! $voice->free_users_allowed) {
+                $label .= ' (Paid tier)';
+            }
+
+            $entry = ['value' => $voice->voice_id, 'label' => $label];
+
+            $bucket = match ($voice->gender) {
+                'female' => 'female',
+                'male' => 'male',
+                null, '' => 'other',
+                default => 'neutral',
+            };
+
+            if ($bucket === 'other') {
+                $other[] = $entry;
+            } else {
+                $buckets[$bucket][] = $entry;
+            }
+        }
+
+        return self::assembleGroups($buckets, $other);
+    }
+
+    /**
+     * Assembles gender buckets (+ leftovers) into the grouped UI shape,
+     * omitting empty groups.
+     *
+     * @param  array<string, list<array{value: string, label: string}>>  $buckets
+     * @param  list<array{value: string, label: string}>  $other
+     * @return list<array{label: string, options: list<array{value: string, label: string}>}>
+     */
+    private static function assembleGroups(array $buckets, array $other): array
+    {
+        $labels = [
+            'female' => 'Female voices',
+            'male' => 'Male voices',
+            'neutral' => 'Neutral voices',
+            'other' => 'Other voices',
+        ];
+
+        $groups = [];
+
+        foreach ($buckets as $key => $options) {
+            if ($options !== []) {
+                $groups[] = ['label' => $labels[$key], 'options' => $options];
+            }
+        }
+
+        if ($other !== []) {
+            $groups[] = ['label' => $labels['other'], 'options' => $other];
+        }
+
+        return $groups;
     }
 
     /**
@@ -183,26 +292,7 @@ final class VoiceCatalog
             $buckets[$voiceMeta['group']][] = ['value' => $voice, 'label' => $voiceMeta['label']];
         }
 
-        $labels = [
-            'female' => 'Female voices',
-            'male' => 'Male voices',
-            'neutral' => 'Neutral voices',
-            'other' => 'Other voices',
-        ];
-
-        $groups = [];
-
-        foreach ($buckets as $key => $options) {
-            if ($options !== []) {
-                $groups[] = ['label' => $labels[$key], 'options' => $options];
-            }
-        }
-
-        if ($other !== []) {
-            $groups[] = ['label' => $labels['other'], 'options' => $other];
-        }
-
-        return $groups;
+        return self::assembleGroups($buckets, $other);
     }
 
     /**

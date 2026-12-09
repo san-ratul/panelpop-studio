@@ -57,6 +57,10 @@ class CharacterTest extends TestCase
 
     public function test_characters_page_offers_the_grouped_voice_catalog(): void
     {
+        // The static grouped catalog belongs to the OpenAI voice branch; the
+        // ElevenLabs provider renders the synced library catalog instead.
+        config(['ai.env.tts.provider' => 'openai']);
+
         $user = User::factory()->create();
         $project = Project::factory()->for($user)->create();
         $character = Character::factory()->for($project)->create(['name' => 'Pip']);
@@ -143,6 +147,8 @@ class CharacterTest extends TestCase
         $this->assertStringContainsString('happy, upbeat', $voiceConfig['instructions']);
 
         // The edit page must offer the grouped voice catalog and style presets.
+        config(['ai.env.tts.provider' => 'openai']);
+
         $this->actingAs($user)
             ->get(route('characters.edit', [$project, $character]))
             ->assertOk()

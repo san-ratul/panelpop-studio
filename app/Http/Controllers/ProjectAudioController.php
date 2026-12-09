@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers;
 
+use App\AI\ProviderManager;
 use App\AI\Support\VoiceCatalog;
 use App\Enums\AssetType;
 use App\Enums\GenerationJobType;
 use App\Enums\PresentationMode;
+use App\Enums\ProviderCapability;
 use App\Enums\StoryStatus;
 use App\Http\Controllers\Support\GenerationJobPresenter;
 use App\Http\Requests\AudioLicenceRequest;
@@ -13,6 +15,7 @@ use App\Http\Requests\AudioUploadRequest;
 use App\Models\Asset;
 use App\Models\AudioLicence;
 use App\Models\DialogueLine;
+use App\Models\ElevenLabsVoice;
 use App\Models\Project;
 use App\Models\Scene;
 use App\Models\Video;
@@ -42,6 +45,7 @@ class ProjectAudioController extends Controller
         private readonly VoiceGenerationDispatcher $voiceDispatcher,
         private readonly MusicUploadPersister $uploadPersister,
         private readonly AudioLicenceGate $licenceGate,
+        private readonly ProviderManager $providers,
     ) {}
 
     public function show(Project $project, Video $video): Response
@@ -79,6 +83,14 @@ class ProjectAudioController extends Controller
 
         $presentationMode = $video->effectivePresentationMode();
 
+        // The narration-voice UI is provider-aware: with the default
+        // ElevenLabs provider it renders the synced voice-library catalog
+        // instead of any static built-in voice list.
+        $ttsProvider = (string) ($this->providers->configuredProviderSlug(ProviderCapability::Tts, $project) ?? '');
+        $narrationVoiceConfig = $video->settings['narration_voice_config']
+            ?? $project->settings['narration_voice_config']
+            ?? null;
+
         return Inertia::render('Audio/Show', [
             'project' => ProjectController::present($project),
             'video' => VideoController::present($video),
@@ -91,16 +103,39 @@ class ProjectAudioController extends Controller
             'narrationEnabled' => VoiceGenerationDispatcher::modeAllowsNarration($presentationMode),
             'dialogueEnabled' => VoiceGenerationDispatcher::modeAllowsDialogue($presentationMode),
             'silentMode' => VoiceGenerationDispatcher::modeRequiresNoAudio($presentationMode),
-            'narrationVoiceConfig' => $video->settings['narration_voice_config']
-                ?? $project->settings['narration_voice_config']
-                ?? null,
+            'narrationVoiceConfig' => $narrationVoiceConfig,
             'narrationVoiceInherited' => ! isset($video->settings['narration_voice_config'])
                 && isset($project->settings['narration_voice_config']),
-            'voiceGroups' => VoiceCatalog::voiceGroups(),
+            'narrationVoiceLabel' => self::narrationVoiceLabel($narrationVoiceConfig, $ttsProvider),
+            'voiceCatalogProvider' => $ttsProvider,
+            'voiceProviderNote' => VoiceCatalog::honestyNote($ttsProvider),
+            'voiceGroups' => VoiceCatalog::voiceGroups($ttsProvider),
             'stylePresets' => VoiceCatalog::stylePresets(),
-            'defaultVoice' => VoiceCatalog::defaultVoice(),
+            'defaultVoice' => VoiceCatalog::defaultVoice($ttsProvider),
             'hasReadyStory' => ($video->story?->status ?? null) === StoryStatus::Ready,
         ]);
+    }
+
+    /**
+     * Resolved human label for the SAVED narration voice. ElevenLabs
+     * voice_ids are opaque, so the synced library supplies the real name;
+     * anything else falls back to the stored id.
+     */
+    private static function narrationVoiceLabel(mixed $narrationVoiceConfig, string $ttsProvider): ?string
+    {
+        $voice = is_array($narrationVoiceConfig) ? ($narrationVoiceConfig['voice'] ?? null) : null;
+
+        if (! is_string($voice) || trim($voice) === '') {
+            return null;
+        }
+
+        if ($ttsProvider === 'elevenlabs') {
+            $name = ElevenLabsVoice::query()->where('voice_id', $voice)->value('name');
+
+            return is_string($name) && $name !== '' ? $name : $voice;
+        }
+
+        return $voice;
     }
 
     public function storeUpload(AudioUploadRequest $request, Project $project, Video $video): RedirectResponse

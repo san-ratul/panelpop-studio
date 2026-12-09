@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import BaseButton from '@/Components/Form/BaseButton.vue';
 import FieldError from '@/Components/Form/FieldError.vue';
+import JobReports from '@/Components/JobReports.vue';
 import TextArea from '@/Components/Form/TextArea.vue';
 import TextInput from '@/Components/Form/TextInput.vue';
 import { buttonVariants } from '@/Components/Form/buttonVariants.js';
@@ -59,6 +60,15 @@ const pollTimer = ref(null);
 
 const generationBusy = computed(() => generateForm.processing || props.storyJobActive);
 const planBusy = computed(() => planForm.processing || props.planJobActive);
+
+// Story generation report counts for the Reports button.
+const storyActiveCount = computed(
+    () => props.storyJobs.filter((job) => ['queued', 'running'].includes(job.status)).length,
+);
+
+const storyErrorCount = computed(
+    () => props.storyJobs.filter((job) => job.status === 'failed').length,
+);
 
 const hasReadyStory = computed(() => props.story?.status === 'ready');
 
@@ -274,15 +284,14 @@ if (props.storyJobActive || props.planJobActive) {
                     </div>
                 </form>
 
-                <div
+                <JobReports
                     v-if="storyJobs.length > 0"
-                    role="status"
-                    class="mt-5 rounded-lg border border-gray-200 bg-gray-50 p-3"
+                    title="Story generation reports"
+                    :active-count="storyActiveCount"
+                    :error-count="storyErrorCount"
+                    class="mt-5"
                 >
-                    <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500">
-                        Generation activity
-                    </h3>
-                    <ul class="mt-2 divide-y divide-gray-200">
+                    <ul class="divide-y divide-gray-200">
                         <li
                             v-for="job in storyJobs"
                             :key="job.id"
@@ -321,7 +330,7 @@ if (props.storyJobActive || props.planJobActive) {
                             </p>
                         </li>
                     </ul>
-                </div>
+                </JobReports>
             </section>
 
             <section

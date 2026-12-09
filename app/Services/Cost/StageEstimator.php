@@ -49,7 +49,7 @@ final class StageEstimator
             GenerationJobType::StoryGeneration => $this->text($project, (int) config('ai.openai.text.max_output_tokens_story')),
             GenerationJobType::ScenePlanning => $this->text($project, (int) config('ai.openai.text.max_output_tokens_plan')),
             GenerationJobType::CharacterReference, GenerationJobType::SceneImage => $this->image($project),
-            GenerationJobType::SceneVideo => $this->sceneVideo($project),
+            GenerationJobType::SceneVideo => $this->sceneVideo($project, $video),
             GenerationJobType::VoiceGeneration => $this->tts($project, $payload),
             // RenderVideoJob runs local FFmpeg (no provider bill) and the
             // full-video pipeline bills through its per-stage children.
@@ -85,6 +85,12 @@ final class StageEstimator
             return null;
         }
 
+        // Replicate budget image tier: one verified flat price per image
+        // (unpriced → null — refuses until the verification run pins it).
+        if ($resolved->provider === 'replicate') {
+            return $this->pricing->estimateCredits('replicate', (string) $resolved->model, 1);
+        }
+
         $rates = config("ai.{$resolved->provider}.image_pricing_per_mtok.{$resolved->model}");
 
         if (! is_array($rates)) {
@@ -101,7 +107,7 @@ final class StageEstimator
         return $this->pricing->creditsFromUsd(CostMath::sum([$output, $input]), 'per_image');
     }
 
-    private function sceneVideo(Project $project): ?CreditEstimate
+    private function sceneVideo(Project $project, ?Video $video): ?CreditEstimate
     {
         $resolved = $this->resolve(ProviderCapability::Video, $project);
 
@@ -111,7 +117,12 @@ final class StageEstimator
 
         $seconds = VideoModelCatalog::maxDurationFor($resolved->model) ?? 10;
 
-        return $this->pricing->estimateCredits($resolved->provider, $resolved->model, $seconds);
+        return $this->pricing->estimateCredits(
+            $resolved->provider,
+            $resolved->model,
+            $seconds,
+            $video?->effectiveVideoResolution(),
+        );
     }
 
     private function tts(Project $project, array $payload): ?CreditEstimate

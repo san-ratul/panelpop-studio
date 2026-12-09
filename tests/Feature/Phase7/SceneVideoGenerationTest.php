@@ -289,6 +289,55 @@ class SceneVideoGenerationTest extends TestCase
         $this->assertNull($estimator->estimate(ProviderCapability::Video, 'runway', 'unknown_model', ['kind' => 'scene_video', 'seconds' => 8]));
     }
 
+    public function test_the_pre_call_estimate_bills_the_resolved_clip_length_not_the_scene_length(): void
+    {
+        // Replicate provider with hailuo-02 (durations [6], 768p tier): an
+        // 8 s scene resolves to ONE 6 s clip — the estimate must bill that
+        // clip (6 × $0.045 = $0.27), not the scene duration (8 × $0.045 =
+        // $0.36). This is the COST_MANAGEMENT.md billing-accuracy rule.
+        config(['ai.replicate.poll_interval_seconds' => 1]);
+
+        ProviderSettingsFactory::new()
+            ->forCapability(ProviderCapability::Video)
+            ->asDefault()
+            ->withProvider('replicate')
+            ->withCredentials('r8-test-credential-1234')
+            ->state(['config' => ['model' => 'minimax/hailuo-02']])
+            ->create();
+
+        Http::fake([
+            'https://api.replicate.com/v1/predictions' => Http::response(['id' => 'pred-est-1', 'status' => 'starting'], 201),
+            'https://api.replicate.com/v1/predictions/pred-est-1' => Http::response([
+                'id' => 'pred-est-1',
+                'status' => 'succeeded',
+                'output' => 'https://replicate.delivery/clip-est.mp4',
+            ]),
+            'https://replicate.delivery/clip-est.mp4' => Http::response("\x00\x00\x00\x18ftypmp42data", 200),
+        ]);
+
+        $video = $this->makeAnimatedVideo([], ['video_model' => 'minimax/hailuo-02']);
+        $scene = $video->scenes()->first();
+        $scene->update(['duration_seconds' => 8]);
+
+        Sleep::fake();
+
+        $jobRow = $video->generationJobs()->create([
+            'type' => GenerationJobType::SceneVideo,
+            'status' => 'queued',
+            'payload' => ['scene_id' => $scene->id, 'force' => false],
+        ]);
+
+        (new GenerateSceneVideoJob($this->project->id, $jobRow->id, $scene->id))
+            ->handle(app(ProviderManager::class), app(ProviderGateway::class), app(SceneVideoPersister::class));
+
+        $call = ProviderCall::query()->where('generation_job_id', $jobRow->id)->sole();
+
+        $this->assertEqualsWithDelta(0.27, (float) $call->cost_estimate, 1e-9, '6 s clip × $0.045/s, not the 8 s scene');
+
+        $scene->refresh();
+        $this->assertSame('768p', $scene->videoAsset->meta['resolution'], 'the catalog default tier travels with the clip');
+    }
+
     public function test_animated_render_plan_uses_clips_and_replaces_dialogue_tts_with_native_audio(): void
     {
         // Hybrid mode: dialogue is expected, so the native-audio clip can

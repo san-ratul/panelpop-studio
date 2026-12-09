@@ -7,6 +7,7 @@ use App\AI\Exceptions\ProviderConfigurationException;
 use App\AI\Exceptions\ProviderRateLimitException;
 use App\AI\Exceptions\ProviderRequestException;
 use App\AI\Exceptions\ProviderTimeoutException;
+use App\AI\Inputs\PromptSafetyRewriteBrief;
 use App\AI\Inputs\ScenePlanConstraints;
 use App\AI\Inputs\StoryBrief;
 use App\AI\ProviderManager;
@@ -492,5 +493,97 @@ class OpenAITextProviderTest extends TestCase
         $resolved->textAdapter()->generateStory(new StoryBrief('A robot', 60));
 
         Http::assertSent(fn ($request): bool => $request->url() === 'https://proxy.example.test/v1/responses');
+    }
+
+    private function safetyRewriteResponseBody(): array
+    {
+        return [
+            'id' => 'resp_rewrite_1',
+            'status' => 'completed',
+            'model' => 'gpt-6.1-terra',
+            'output' => [
+                [
+                    'type' => 'message',
+                    'role' => 'assistant',
+                    'content' => [
+                        ['type' => 'output_text', 'text' => json_encode([
+                            'prompt' => 'A kindly giant gamekeeper with a wild beard walks through a moonlit cartoon workshop.',
+                        ])],
+                    ],
+                ],
+            ],
+            'usage' => ['input_tokens' => 90, 'output_tokens' => 40, 'total_tokens' => 130],
+        ];
+    }
+
+    public function test_rewrite_image_prompt_for_safety_sends_rewrite_schema_and_maps_the_prompt(): void
+    {
+        Http::fake([
+            'https://api.openai.com/v1/responses' => Http::response($this->safetyRewriteResponseBody(), 200),
+        ]);
+
+        $resolved = $this->resolveOpenAI();
+
+        $rewritten = $resolved->textAdapter()->rewriteImagePromptForSafety(new PromptSafetyRewriteBrief(
+            kind: 'character_reference',
+            prompt: 'Character reference sheet for "Rubeus Hagrid". A giant gamekeeper with a wild beard.',
+            reason: 'Your request was rejected by the safety system.',
+        ));
+
+        Http::assertSent(function ($request): bool {
+            $data = $request->data();
+
+            $this->assertSame('system', $data['input'][0]['role']);
+            $this->assertStringContainsString('genuinely safer', $data['input'][0]['content']);
+            $this->assertStringContainsString('Never add new characters', $data['input'][0]['content']);
+            $this->assertSame('user', $data['input'][1]['role']);
+            $this->assertStringContainsString('rejected by the safety system', $data['input'][1]['content']);
+            $this->assertStringContainsString('Rubeus Hagrid', $data['input'][1]['content']);
+
+            $format = $data['text']['format'];
+
+            $this->assertSame('json_schema', $format['type']);
+            $this->assertSame('image_prompt_safety_rewrite', $format['name']);
+            $this->assertTrue($format['strict']);
+            $this->assertSame(['prompt'], $format['schema']['required']);
+            $this->assertFalse($format['schema']['additionalProperties']);
+            $this->assertSame(1000, $data['max_output_tokens']);
+
+            return true;
+        });
+
+        $this->assertSame(
+            'A kindly giant gamekeeper with a wild beard walks through a moonlit cartoon workshop.',
+            $rewritten->prompt,
+        );
+        $this->assertSame(90, $rewritten->usage()->inputTokens);
+        $this->assertNull($rewritten->costActual);
+        $this->assertSame('safety_rewrite', $rewritten->meta['kind']);
+        $this->assertSame('resp_rewrite_1', $rewritten->providerRequestId());
+    }
+
+    public function test_rewrite_image_prompt_rejects_an_empty_rewritten_prompt(): void
+    {
+        $body = $this->safetyRewriteResponseBody();
+
+        $body['output'][0]['content'][0]['text'] = json_encode(['prompt' => '   ']);
+
+        Http::fake([
+            'https://api.openai.com/v1/responses' => Http::response($body, 200),
+        ]);
+
+        $resolved = $this->resolveOpenAI();
+
+        try {
+            $resolved->textAdapter()->rewriteImagePromptForSafety(new PromptSafetyRewriteBrief(
+                kind: 'scene_image',
+                prompt: 'Cartoon workshop at night.',
+                reason: 'content policy violation',
+            ));
+            $this->fail('Expected ProviderRequestException.');
+        } catch (ProviderRequestException $exception) {
+            $this->assertFalse($exception->isRetryable());
+            $this->assertStringContainsString('rewritten "prompt" is empty', $exception->getMessage());
+        }
     }
 }

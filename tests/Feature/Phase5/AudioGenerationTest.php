@@ -17,6 +17,7 @@ use App\Jobs\GenerateVoiceJob;
 use App\Models\Asset;
 use App\Models\Character;
 use App\Models\DialogueLine;
+use App\Models\ElevenLabsVoice;
 use App\Models\GenerationJob;
 use App\Models\Project;
 use App\Models\ProviderCall;
@@ -576,6 +577,11 @@ class AudioGenerationTest extends TestCase
 
     public function test_audio_page_offers_grouped_voices_and_style_presets(): void
     {
+        // The static grouped catalog belongs to the OpenAI voice branch;
+        // the default ElevenLabs provider renders the synced library
+        // catalog instead (provider-aware test below).
+        config(['ai.env.tts.provider' => 'openai']);
+
         $this->get(route('audio.show', [$this->project, $this->video]))
             ->assertOk()
             ->assertInertia(
@@ -586,6 +592,56 @@ class AudioGenerationTest extends TestCase
                     ->has('voiceGroups.0.options', 5)
                     ->has('stylePresets', 10)
                     ->where('stylePresets.0.value', 'natural')
+            );
+    }
+
+    public function test_audio_page_is_provider_aware_for_the_elevenlabs_narration_voice(): void
+    {
+        config(['ai.env.tts.provider' => 'elevenlabs']);
+
+        ElevenLabsVoice::query()->create([
+            'voice_id' => 'v-narrator',
+            'name' => 'Library Narrator',
+            'gender' => 'neutral',
+            'free_users_allowed' => true,
+            'source' => 'account',
+            'synced_at' => now(),
+        ]);
+
+        $this->patch(route('audio.narration-voice', [$this->project, $this->video]), [
+            'voice' => 'v-narrator',
+        ])->assertRedirect();
+
+        $this->get(route('audio.show', [$this->project, $this->video]))
+            ->assertOk()
+            ->assertInertia(
+                fn (InertiaAssert $page) => $page
+                    ->component('Audio/Show')
+                    ->where('voiceCatalogProvider', 'elevenlabs')
+                    ->where('narrationVoiceLabel', 'Library Narrator')
+                    ->where('defaultVoice', (string) config('ai.elevenlabs.default_voice'))
+                    ->where('voiceGroups.0.options.0.value', 'v-narrator')
+                    ->where('stylePresets.0.value', 'natural')
+                    ->where('voiceProviderNote', fn (string $note) => str_contains($note, 'ElevenLabs'))
+            );
+    }
+
+    public function test_audio_page_resolves_the_saved_narration_voice_name_from_the_synced_library(): void
+    {
+        config(['ai.env.tts.provider' => 'elevenlabs']);
+
+        // A narration voice no longer present in the synced cache falls
+        // back to the raw stored id instead of a misleading label.
+        $this->patch(route('audio.narration-voice', [$this->project, $this->video]), [
+            'voice' => 'v-evicted',
+        ])->assertRedirect();
+
+        $this->get(route('audio.show', [$this->project, $this->video]))
+            ->assertOk()
+            ->assertInertia(
+                fn (InertiaAssert $page) => $page
+                    ->component('Audio/Show')
+                    ->where('narrationVoiceLabel', 'v-evicted')
             );
     }
 

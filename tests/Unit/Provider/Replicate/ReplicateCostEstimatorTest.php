@@ -39,6 +39,44 @@ class ReplicateCostEstimatorTest extends TestCase
         );
     }
 
+    public function test_video_estimates_are_resolution_aware(): void
+    {
+        // hailuo-02 default tier (768p): $0.045/s → 6 s = $0.27
+        $this->assertEqualsWithDelta(
+            0.27,
+            (float) $this->estimator->estimate(ProviderCapability::Video, 'replicate', 'minimax/hailuo-02', ['kind' => 'scene_video', 'seconds' => 6]),
+            1e-9,
+        );
+
+        // Explicit 1080p tier: $0.08/s → 6 s = $0.48
+        $this->assertEqualsWithDelta(
+            0.48,
+            (float) $this->estimator->estimate(ProviderCapability::Video, 'replicate', 'minimax/hailuo-02', ['kind' => 'scene_video', 'seconds' => 6, 'resolution' => '1080p']),
+            1e-9,
+        );
+
+        // An unknown tier falls back to the model default, never a guess.
+        $this->assertEqualsWithDelta(
+            0.27,
+            (float) $this->estimator->estimate(ProviderCapability::Video, 'replicate', 'minimax/hailuo-02', ['kind' => 'scene_video', 'seconds' => 6, 'resolution' => '512p']),
+            1e-9,
+        );
+    }
+
+    public function test_image_estimates_use_the_verified_flat_per_image_rate(): void
+    {
+        // Unpriced tier (verification run not done): no estimate, never guessed.
+        $this->assertNull($this->estimator->estimate(ProviderCapability::Image, 'replicate', 'black-forest-labs/flux-schnell'));
+
+        config(['ai.replicate.image.price_per_image' => 0.003]);
+
+        $this->assertEqualsWithDelta(
+            0.003,
+            (float) $this->estimator->estimate(ProviderCapability::Image, 'replicate', 'black-forest-labs/flux-schnell'),
+            1e-9,
+        );
+    }
+
     public function test_tts_estimates_use_the_verified_per_1k_token_rate(): void
     {
         // $0.06 per 1k tokens → 2,000 chars ≈ 2k tokens = $0.12

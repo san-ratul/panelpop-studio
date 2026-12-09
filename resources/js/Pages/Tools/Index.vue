@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
+import SearchInput from '@/Components/Form/SearchInput.vue';
 import { createRouteResolver } from '@/route.js';
 import { usePage } from '@inertiajs/vue3';
 
@@ -59,11 +60,11 @@ function categoryLabel(category) {
                     with settings preset for the job. Pick one to start a project.
                 </p>
             </div>
-            <input
+            <SearchInput
                 v-model="query"
-                type="search"
+                label="Search"
+                class="w-64"
                 placeholder="Search tools…"
-                class="block w-64 rounded-lg border-gray-300 text-sm shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
                 data-testid="tool-search"
             />
         </div>

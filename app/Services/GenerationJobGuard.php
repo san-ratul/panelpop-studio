@@ -219,12 +219,18 @@ final class GenerationJobGuard
                 $project->id,
                 $job->id,
                 (int) ($payload['character_id'] ?? 0),
+                isset($payload['prompt_override']) && is_string($payload['prompt_override']) && trim($payload['prompt_override']) !== ''
+                    ? trim($payload['prompt_override'])
+                    : null,
             ),
             GenerationJobType::SceneImage => new GenerateSceneImageJob(
                 $project->id,
                 $job->id,
                 (int) ($payload['scene_id'] ?? 0),
                 (bool) ($payload['force'] ?? false),
+                isset($payload['prompt_override']) && is_string($payload['prompt_override']) && trim($payload['prompt_override']) !== ''
+                    ? trim($payload['prompt_override'])
+                    : null,
             ),
             GenerationJobType::SceneVideo => new GenerateSceneVideoJob(
                 $project->id,

@@ -7,9 +7,11 @@ import CheckboxGroup from '@/Components/Form/CheckboxGroup.vue';
 import CheckboxInput from '@/Components/Form/CheckboxInput.vue';
 import FileInput from '@/Components/Form/FileInput.vue';
 import FieldError from '@/Components/Form/FieldError.vue';
+import ModalDialog from '@/Components/ModalDialog.vue';
 import SelectInput from '@/Components/Form/SelectInput.vue';
 import TextArea from '@/Components/Form/TextArea.vue';
 import TextInput from '@/Components/Form/TextInput.vue';
+import VoicePickerGrid from '@/Components/VoicePickerGrid.vue';
 import { buttonVariants } from '@/Components/Form/buttonVariants.js';
 
 const props = defineProps({
@@ -69,6 +71,21 @@ const props = defineProps({
         type: Boolean,
         default: false,
     },
+    /** Resolved label for the SAVED narration voice (catalog providers). */
+    narrationVoiceLabel: {
+        type: String,
+        default: '',
+    },
+    /** Configured TTS provider — "elevenlabs" renders the synced catalog. */
+    voiceCatalogProvider: {
+        type: String,
+        default: '',
+    },
+    /** Provider-aware voice-capability honesty note. */
+    voiceProviderNote: {
+        type: String,
+        default: '',
+    },
     voiceGroups: {
         type: Array,
         default: () => [],
@@ -79,7 +96,7 @@ const props = defineProps({
     },
     defaultVoice: {
         type: String,
-        default: 'alloy',
+        default: '',
     },
     hasReadyStory: {
         type: Boolean,
@@ -121,6 +138,34 @@ watch(
 
         if (preset) {
             narrationVoiceForm.instructions = preset.instructions;
+        }
+    },
+);
+
+// Catalog mode (ElevenLabs): the voice is picked from the synced provider
+// library in a modal instead of the provider's static voice list.
+const isCatalogProvider = computed(() => props.voiceCatalogProvider === 'elevenlabs');
+
+// ElevenLabs documents voice_settings.speed in 0.7–1.2 (values outside are
+// clamped server-side); OpenAI's Speech API documents 0.25–4.0.
+const speedLabel = computed(() => (isCatalogProvider.value ? 'Speed (0.7–1.2)' : 'Speed (0.25–4.0)'));
+
+const speedBounds = computed(() => (isCatalogProvider.value ? { min: '0.7', max: '1.2' } : { min: '0.25', max: '4' }));
+
+const catalogVoiceOpen = ref(false);
+
+const selectedNarrationVoiceLabel = ref(props.narrationVoiceLabel);
+
+function handleNarrationVoiceSelected(voice) {
+    selectedNarrationVoiceLabel.value = voice.name;
+    catalogVoiceOpen.value = false;
+}
+
+watch(
+    () => narrationVoiceForm.voice,
+    (voice) => {
+        if (voice === '') {
+            selectedNarrationVoiceLabel.value = '';
         }
     },
 );
@@ -270,7 +315,16 @@ function resetNarrationVoice() {
             instructions: '',
             speed: null,
         }))
-        .patch(route('audio.narration-voice', [props.project.id, props.video.id]));
+        .patch(route('audio.narration-voice', [props.project.id, props.video.id]), {
+            // The saved config is now "inherit": show the cleared picker
+            // state immediately instead of the stale pre-reset selection.
+            onSuccess: () => {
+                narrationVoiceForm.voice = '';
+                narrationVoiceForm.style = 'natural';
+                narrationVoiceForm.instructions = '';
+                narrationVoiceForm.speed = '';
+            },
+        });
 }
 
 function onFileChange(event) {
@@ -464,13 +518,64 @@ function formatDuration(ms) {
                 Voice used for this video's scene narration blocks. Leave empty to use the provider default ({{ defaultVoice }}).
             </p>
             <p
+                v-if="voiceProviderNote"
+                class="mt-1 text-sm text-gray-500"
+            >
+                {{ voiceProviderNote }}
+            </p>
+            <p
                 v-if="narrationVoiceInherited"
                 class="mt-1 text-sm font-medium text-indigo-600"
             >
                 Currently inherited from the project default.
             </p>
             <div class="mt-4 grid gap-4 md:grid-cols-3">
+                <div
+                    v-if="isCatalogProvider"
+                    class="space-y-2 md:col-span-3"
+                    data-testid="narration-voice-catalog"
+                >
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <BaseButton
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            aria-haspopup="dialog"
+                            :aria-expanded="catalogVoiceOpen ? 'true' : 'false'"
+                            data-testid="narration-voice-open"
+                            @click="catalogVoiceOpen = true"
+                        >
+                            {{ narrationVoiceForm.voice === '' ? 'Choose a voice' : 'Change voice' }}
+                        </BaseButton>
+                        <p
+                            v-if="narrationVoiceForm.voice !== ''"
+                            class="text-xs text-gray-500"
+                            data-testid="narration-selected-voice"
+                        >
+                            Selected voice:
+                            <span class="font-semibold text-gray-700">{{ selectedNarrationVoiceLabel !== '' ? selectedNarrationVoiceLabel : narrationVoiceForm.voice }}</span>
+                        </p>
+                        <p
+                            v-else
+                            class="text-xs text-gray-500"
+                        >
+                            No voice selected — the provider default ({{ defaultVoice }}) is used.
+                        </p>
+                    </div>
+                    <ModalDialog
+                        v-if="catalogVoiceOpen"
+                        title="Choose a narration voice"
+                        max-width="max-w-5xl"
+                        @close="catalogVoiceOpen = false"
+                    >
+                        <VoicePickerGrid
+                            v-model="narrationVoiceForm.voice"
+                            @select="handleNarrationVoiceSelected"
+                        />
+                    </ModalDialog>
+                </div>
                 <SelectInput
+                    v-else
                     id="narration-voice"
                     v-model="narrationVoiceForm.voice"
                     label="Voice"
@@ -496,6 +601,9 @@ function formatDuration(ms) {
                     id="narration-style"
                     v-model="narrationVoiceForm.style"
                     label="Voice style"
+                    :description="isCatalogProvider
+                        ? 'Recorded as delivery guidance; the ElevenLabs voice itself carries the performance.'
+                        : ''"
                 >
                     <option
                         v-for="preset in stylePresets"
@@ -512,10 +620,13 @@ function formatDuration(ms) {
                     id="narration-speed"
                     v-model="narrationVoiceForm.speed"
                     type="number"
-                    label="Speed (0.25–4.0)"
+                    :label="speedLabel"
                     step="0.05"
-                    min="0.25"
-                    max="4"
+                    :min="speedBounds.min"
+                    :max="speedBounds.max"
+                    :description="isCatalogProvider
+                        ? 'Documented ElevenLabs range — values outside are clamped by the provider.'
+                        : ''"
                 />
                 <TextArea
                     id="narration-instructions"
@@ -525,6 +636,9 @@ function formatDuration(ms) {
                     label="Style instructions"
                     maxlength="4096"
                     placeholder="e.g. warm, calm documentary tone"
+                    :description="isCatalogProvider
+                        ? 'Stored with the narration config; the ElevenLabs adapter applies voice settings only — preview voices to confirm the result.'
+                        : ''"
                 />
             </div>
             <div class="mt-4 flex flex-wrap items-center gap-3">

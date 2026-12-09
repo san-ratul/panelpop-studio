@@ -4,6 +4,7 @@ namespace App\AI\Fakes;
 
 use App\AI\Contracts\TextProvider;
 use App\AI\Inputs\DialogueVoiceAssignmentBrief;
+use App\AI\Inputs\PromptSafetyRewriteBrief;
 use App\AI\Inputs\ScenePlanConstraints;
 use App\AI\Inputs\StoryBrief;
 use App\AI\Inputs\VideoMetadataBrief;
@@ -11,6 +12,7 @@ use App\AI\Results\DialogueVoiceAssignments;
 use App\AI\Results\PlannedScene;
 use App\AI\Results\PlannedVoiceAssignment;
 use App\AI\Results\ProviderUsage;
+use App\AI\Results\RewrittenPrompt;
 use App\AI\Results\ScenePlan;
 use App\AI\Results\StoryDraft;
 use App\AI\Results\VideoMetadata;
@@ -19,6 +21,23 @@ use App\Enums\ProviderCapability;
 final class FakeTextProvider implements TextProvider
 {
     public const MODEL = 'fake-text-1';
+
+    /**
+     * Deterministic rewrite replacements for the safety-prompt recovery
+     * (protected names → generic original descriptions, risky wording →
+     * family-friendly equivalents).
+     */
+    private const SAFE_REWRITES = [
+        'Rubeus Hagrid' => 'a kindly giant gamekeeper with a wild beard',
+        'Hagrid' => 'a kindly giant gamekeeper with a wild beard',
+        'bloody' => 'paint-covered',
+        'blood' => 'paint',
+        'gore' => 'paint splashes',
+        'weapon' => 'wooden tool',
+        'knife' => 'wooden tool',
+        'gun' => 'water hose',
+        'skull' => 'round stone',
+    ];
 
     public function __construct(private readonly FakeProviderScenario $scenario) {}
 
@@ -119,6 +138,24 @@ final class FakeTextProvider implements TextProvider
             usage: new ProviderUsage(inputTokens: 120, outputTokens: 260),
             costActual: 0.000321,
             meta: ['provider' => 'fake', 'model' => self::MODEL, 'id' => 'fake-voice-assignment-1'],
+        );
+    }
+
+    public function rewriteImagePromptForSafety(PromptSafetyRewriteBrief $brief): RewrittenPrompt
+    {
+        $this->scenario->throwIfFailure(ProviderCapability::Text);
+
+        $prompt = $brief->prompt;
+
+        foreach (self::SAFE_REWRITES as $needle => $replacement) {
+            $prompt = str_ireplace($needle, $replacement, $prompt);
+        }
+
+        return new RewrittenPrompt(
+            prompt: trim($prompt),
+            usage: new ProviderUsage(inputTokens: 180, outputTokens: 320),
+            costActual: 0.000279,
+            meta: ['provider' => 'fake', 'model' => self::MODEL, 'id' => 'fake-safety-rewrite-1'],
         );
     }
 }

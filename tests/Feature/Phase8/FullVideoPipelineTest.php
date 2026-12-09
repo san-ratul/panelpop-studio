@@ -3,9 +3,13 @@
 namespace Tests\Feature\Phase8;
 
 use App\AI\Fakes\FakeProviderScenario;
+use App\Enums\AssetStatus;
+use App\Enums\AssetType;
 use App\Enums\GenerationJobType;
 use App\Enums\ProviderCapability;
 use App\Jobs\GenerateFullVideoJob;
+use App\Models\Asset;
+use App\Models\Character;
 use App\Models\GenerationJob;
 use App\Models\Scene;
 use App\Models\Story;
@@ -20,6 +24,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Sleep;
+use Illuminate\Support\Str;
 use Tests\Support\BuildsRenderFixtures;
 use Tests\Support\FakeProcessRunner;
 use Tests\TestCase;
@@ -175,6 +180,31 @@ class FullVideoPipelineTest extends TestCase
         $this->assertSame('completed', $video->refresh()->status->value);
     }
 
+    public function test_the_pipeline_locks_a_story_ready_video_before_the_final_render(): void
+    {
+        // A video that goes story → one-click Generate Video (without the
+        // manual "Complete storyboard" click) sits in story_ready; the
+        // render pre-flight refuses those. The pipeline locks the validated
+        // scene plan itself before assembly.
+        $this->fakeVideoDefault();
+        Sleep::fake();
+
+        $video = $this->createRenderableProject($this->user, 'narrator');
+        $video->update([
+            'settings' => ['generation_mode' => 'animated', 'video_model' => 'veo3.1_fast'],
+            'status' => 'story_ready',
+        ]);
+
+        $this->queueHappyRender(30.0);
+
+        $row = $this->runPipeline($video->fresh(), 'animated');
+
+        $this->assertSame('succeeded', $row->status->value, (string) $row->error_message);
+        // The successful render moves the video past planned to completed —
+        // the story_ready status must never block the assembly itself.
+        $this->assertSame('completed', $video->refresh()->status->value);
+    }
+
     public function test_a_required_failed_scene_blocks_final_assembly(): void
     {
         app(FakeProviderScenario::class)->failRequest(500, ProviderCapability::Video);
@@ -261,6 +291,158 @@ class FullVideoPipelineTest extends TestCase
 
         $this->assertNotNull($plan);
         $this->assertSame('failed', $plan->status->value);
+    }
+
+    public function test_the_images_stage_waits_for_character_references_instead_of_aborting(): void
+    {
+        // A real deployment runs stage jobs on queue workers while the
+        // orchestrator waits on their rows — the database queue reproduces
+        // that: dispatched jobs stay queued until the fake sleep tick
+        // "worker" below completes them.
+        config(['queue.default' => 'database']);
+        Sleep::fake(true, true);
+
+        $this->fakeVideoDefault();
+
+        $project = $this->user->projects()->create([
+            'title' => 'Reference wait fixture',
+            'presentation_mode' => 'narrator',
+            'target_duration_seconds' => 30,
+            'visual_style' => 'simple_2d_cartoon',
+            'language' => 'en',
+            'status' => 'planned',
+            'settings' => [],
+        ]);
+
+        $video = $this->makeVideo($project, [
+            'title' => 'Reference wait video',
+            'status' => 'planned',
+            'target_duration_seconds' => 30,
+            'settings' => ['generation_mode' => 'animated', 'video_model' => 'veo3.1_fast'],
+        ]);
+
+        Story::factory()->for($video)->create([
+            'title' => 'The little robot',
+            'full_text' => 'A little robot paints panels and saves the day.',
+            'status' => 'ready',
+        ]);
+
+        // A character named in every scene prompt: without a reference image
+        // both scenes are "waiting" and the images stage dispatches NO
+        // scene-image jobs on its first pass (this is the state that used to
+        // burn the whole retry budget and abort the pipeline).
+        $character = Character::factory()->for($project)->create(['name' => 'Robo']);
+
+        foreach ([1, 2] as $number) {
+            Scene::factory()->for($video)->create([
+                'number' => $number,
+                'duration_seconds' => 15.0,
+                'background_description' => 'A workshop',
+                'image_prompt' => 'Robo the little robot paints panels',
+                'narration_text' => '',
+                'status' => 'pending',
+            ]);
+        }
+
+        // The simulated worker: every fake sleep tick completes all live
+        // stage rows the way their real jobs would (persist an asset, update
+        // the subject, mark the row succeeded).
+        Sleep::whenFakingSleep(fn () => $this->completeLiveStageJobs($project, $video));
+
+        $row = $this->runPipeline($video->fresh(), 'animated');
+
+        $this->assertSame('succeeded', $row->status->value, (string) $row->error_message);
+
+        $referenceJob = $project->generationJobs()->where('type', GenerationJobType::CharacterReference->value)->first();
+
+        $this->assertNotNull($referenceJob, 'the images stage queued the character reference');
+        $this->assertSame('succeeded', $referenceJob->status->value);
+        $this->assertNotNull($character->refresh()->reference_asset_id, 'the reference was attached before scene images were queued');
+
+        // The blocked scenes were illustrated AFTER their reference landed
+        // and the pipeline carried on to animation and the final assembly.
+        foreach ($video->scenes()->get() as $scene) {
+            $this->assertNotNull($scene->refresh()->image_asset_id, "scene {$scene->number} has an image");
+            $this->assertNotNull($scene->video_asset_id, "scene {$scene->number} has a clip");
+        }
+
+        $render = $video->generationJobs()->where('type', GenerationJobType::VideoRender->value)->first();
+
+        $this->assertNotNull($render, 'the pipeline reached the final assembly');
+        $this->assertSame('succeeded', $render->status->value);
+    }
+
+    /**
+     * Simulated stage worker: completes every queued/running stage job with
+     * the state its real job persists (assets + subject updates).
+     */
+    private function completeLiveStageJobs($project, $video): void
+    {
+        $live = fn (string $type) => $project->generationJobs()
+            ->where('type', $type)
+            ->whereIn('status', ['queued', 'running'])
+            ->get()
+            ->merge($video->generationJobs()
+                ->where('type', $type)
+                ->whereIn('status', ['queued', 'running'])
+                ->get());
+
+        foreach ($live(GenerationJobType::CharacterReference->value) as $row) {
+            $character = Character::find($row->payload['character_id']);
+            $asset = $this->storeImageFixture($project, $video, AssetType::CharacterReference, 'reference-'.$character->id);
+            $character->update(['reference_asset_id' => $asset->id]);
+            $this->completeJobRow($row);
+        }
+
+        foreach ($live(GenerationJobType::SceneImage->value) as $row) {
+            $scene = Scene::find($row->payload['scene_id']);
+            $asset = $this->storeImageFixture($project, $video, AssetType::SceneImage, 'scene-image-'.$scene->id);
+            $scene->update(['image_asset_id' => $asset->id, 'status' => 'ready', 'error_message' => null]);
+            $this->completeJobRow($row);
+        }
+
+        foreach ($live(GenerationJobType::SceneVideo->value) as $row) {
+            $scene = Scene::find($row->payload['scene_id']);
+            $asset = $this->storeImageFixture($project, $video, AssetType::SceneClip, 'scene-clip-'.$scene->id);
+            $scene->update(['video_asset_id' => $asset->id]);
+            $this->completeJobRow($row);
+        }
+
+        foreach ($live(GenerationJobType::VideoRender->value) as $row) {
+            $asset = $this->storeImageFixture($project, $video, AssetType::Video, 'final-video');
+            $this->completeJobRow($row, ['video_asset_id' => $asset->id]);
+        }
+    }
+
+    private function storeImageFixture($project, $video, AssetType $type, string $name): Asset
+    {
+        $path = sprintf('fixtures/pipeline/%s.png', $name.'-'.strtolower(Str::ulid()->toBase32()));
+        Storage::disk('media-private')->put($path, $this->fixturePng());
+
+        return Asset::query()->create([
+            'project_id' => $project->id,
+            'video_id' => $video->id,
+            'type' => $type,
+            'disk' => 'media-private',
+            'path' => $path,
+            'mime' => 'image/png',
+            'size_bytes' => 64,
+            'meta' => ['width' => 64, 'height' => 96],
+            'status' => AssetStatus::Ready,
+        ]);
+    }
+
+    private function completeJobRow(GenerationJob $row, ?array $result = null): void
+    {
+        $row->update([
+            'status' => 'succeeded',
+            'progress' => 100,
+            'started_at' => $row->started_at ?? now(),
+            'finished_at' => now(),
+            'result' => $result,
+            'error_message' => null,
+            'error_class' => null,
+        ]);
     }
 
     // ------------------------------------------------------------------

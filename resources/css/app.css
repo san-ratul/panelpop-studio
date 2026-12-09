@@ -3,6 +3,12 @@
 @source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
 @source '../../storage/framework/views/*.php';
 
+/* The app ships a single light theme — keep native form controls (select
+ * dropdowns, checkboxes, autofill) light even when the OS prefers dark. */
+:root {
+    color-scheme: light;
+}
+
 @theme {
     --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
         'Segoe UI Symbol', 'Noto Color Emoji';
@@ -31,6 +37,19 @@
     /* Multi-line variant: comfortable line height, vertical resize only. */
     .field-control--textarea {
         @apply py-3 leading-6 resize-y;
+    }
+
+    /* Search variant: reserved leading-icon gutter; the native WebKit clear
+     * pill is suppressed because the shared SearchInput component renders
+     * its own accessible clear button (scoped to this class, not global). */
+    .field-control--search {
+        @apply ps-9;
+
+        &::-webkit-search-cancel-button,
+        &::-webkit-search-decoration {
+            -webkit-appearance: none;
+            appearance: none;
+        }
     }
 
     /* Select variant: custom chevron, native dropdown behaviour preserved. */

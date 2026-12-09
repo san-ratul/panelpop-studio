@@ -23,7 +23,7 @@ use App\Models\ModelPricing;
  */
 final class PricingEngine
 {
-    public function estimateCredits(string $provider, string $model, string|int $units): CreditEstimate
+    public function estimateCredits(string $provider, string $model, string|int $units, ?string $resolution = null): CreditEstimate
     {
         $units = $this->normalizeUnits($units);
 
@@ -49,7 +49,7 @@ final class PricingEngine
         }
 
         // 2. Verified config catalogs.
-        $configRate = $this->configRatePerUnit($provider, $model);
+        $configRate = $this->configRatePerUnit($provider, $model, $resolution);
 
         if ($configRate !== null) {
             [$ratePerUnit, $pricingUnit, $sourceUrl, $verifiedAt] = $configRate;
@@ -123,12 +123,13 @@ final class PricingEngine
      * @return array{0: string, 1: string, 2: ?string, 3: ?string}|null
      *                                                                  [rate_per_unit, pricing_unit, source_url, verified_at]
      */
-    private function configRatePerUnit(string $provider, string $model): ?array
+    private function configRatePerUnit(string $provider, string $model, ?string $resolution = null): ?array
     {
         // Video models (Replicate primary, Runway alternative): USD per
-        // output second at the catalog's default resolution.
+        // output second at the requested resolution tier, else the catalog's
+        // default resolution.
         if ($provider === 'replicate' || $provider === 'runway') {
-            $rate = VideoModelCatalog::usdPerSecondMap()[$model] ?? null;
+            $rate = VideoModelCatalog::usdPerSecondFor($model, $resolution);
 
             if ($rate !== null) {
                 return [
@@ -149,6 +150,18 @@ final class PricingEngine
                     (string) (float) $price,
                     'per_1k_tokens',
                     config('ai.openai.pricing_source_url'),
+                    config('ai.replicate.pricing_verified_at'),
+                ];
+            }
+
+            // Budget image tier: verified FLAT USD per generated image.
+            $imagePrice = config('ai.replicate.image.price_per_image');
+
+            if (is_numeric($imagePrice) && (float) $imagePrice > 0) {
+                return [
+                    (string) (float) $imagePrice,
+                    'per_image',
+                    config('ai.pricing_source_url'),
                     config('ai.replicate.pricing_verified_at'),
                 ];
             }

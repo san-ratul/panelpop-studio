@@ -5,9 +5,7 @@ namespace App\Jobs;
 use App\AI\Exceptions\ProviderException;
 use App\AI\Inputs\CharacterBrief;
 use App\AI\ProviderCallContext;
-use App\AI\ProviderGateway;
 use App\AI\ProviderManager;
-use App\AI\Results\ImageResult;
 use App\Enums\GenerationJobStatus;
 use App\Enums\GenerationJobType;
 use App\Enums\ProviderCapability;
@@ -15,6 +13,8 @@ use App\Enums\ProviderOperation;
 use App\Models\GenerationJob;
 use App\Models\Project;
 use App\Services\ImageAssetPersister;
+use App\Services\SafetyPromptRecovery;
+use App\Services\SafetyRecoveryOutcome;
 use App\Services\SceneImageDispatcher;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -28,13 +28,15 @@ use Throwable;
 /**
  * Generates one character reference image via the configured image provider
  * and persists it as the character's reference asset. Queue job never retries
- * ($tries = 1); provider-level retries live in the gateway. On success, when
- * every project character has a reference image, pending scene-image jobs are
- * dispatched (references are generated BEFORE dependent scene batches).
+ * ($tries = 1); provider-level retries live in the gateway, and safety
+ * rejections recover through SafetyPromptRecovery (automatic prompt rewrite +
+ * bounded retry). On success, when every project character has a reference
+ * image, pending scene-image jobs are dispatched (references are generated
+ * BEFORE dependent scene batches).
  */
 final class GenerateCharacterReferenceJob implements ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use Dispatchable, FailsGenerationJob, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries = 1;
 
@@ -44,6 +46,7 @@ final class GenerateCharacterReferenceJob implements ShouldQueue
         public readonly int $projectId,
         public readonly int $generationJobId,
         public readonly int $characterId,
+        public readonly ?string $promptOverride = null,
     ) {}
 
     /**
@@ -58,7 +61,7 @@ final class GenerateCharacterReferenceJob implements ShouldQueue
 
     public function handle(
         ProviderManager $manager,
-        ProviderGateway $gateway,
+        SafetyPromptRecovery $recovery,
         ImageAssetPersister $persister,
         SceneImageDispatcher $sceneDispatcher,
     ): void {
@@ -110,26 +113,49 @@ final class GenerateCharacterReferenceJob implements ShouldQueue
                 consistencyNotes: $character->consistency_notes,
             );
 
-            $promptChars = mb_strlen($character->name.' '.$character->description.' '.($character->consistency_notes ?? ''));
-
-            $result = $gateway->call(
+            $outcome = $recovery->characterReference(
+                $project,
+                $job,
                 $resolved,
-                ['kind' => 'character_reference', 'prompt_chars' => $promptChars, 'reference_count' => 0],
-                fn (): ImageResult => $resolved->imageAdapter()->generateCharacterReference($brief, $project->visual_style),
                 new ProviderCallContext($project->id, $job->id, $project->user_id, ProviderOperation::CharacterReference),
+                $brief,
+                $project->visual_style,
+                $this->promptOverride,
             );
 
-            $asset = $persister->persistCharacterReference($character, $result, $job, $resolved->provider, $resolved->model);
+            if (! $outcome->succeeded) {
+                // Safety recovery exhausted (or the rewrite failed): the
+                // failure is fully recorded (history + actionable message)
+                // and NOT rethrown — it is a recorded outcome, not a crash.
+                $this->failRecovered($job, $outcome);
+
+                return;
+            }
+
+            $asset = $persister->persistCharacterReference(
+                $character,
+                $outcome->result,
+                $job,
+                $resolved->provider,
+                $resolved->model,
+                $outcome->adjusted() ? $outcome->meta() : null,
+            );
+
+            $result = [
+                'character_id' => $character->id,
+                'character_name' => $character->name,
+                'asset_id' => $asset->id,
+            ];
+
+            if ($outcome->adjusted()) {
+                $result['safety_recovery'] = $outcome->meta();
+            }
 
             $job->update([
                 'status' => GenerationJobStatus::Succeeded,
                 'progress' => 100,
                 'finished_at' => now(),
-                'result' => [
-                    'character_id' => $character->id,
-                    'character_name' => $character->name,
-                    'asset_id' => $asset->id,
-                ],
+                'result' => $result,
                 'error_message' => null,
                 'error_class' => null,
             ]);
@@ -147,6 +173,32 @@ final class GenerateCharacterReferenceJob implements ShouldQueue
 
             throw $exception;
         }
+    }
+
+    private function failRecovered(GenerationJob $job, SafetyRecoveryOutcome $outcome): void
+    {
+        $last = $outcome->history === [] ? null : $outcome->history[array_key_last($outcome->history)];
+
+        $message = ($last !== null && ($last['type'] ?? null) === 'rewrite_failed')
+            ? sprintf(
+                'The character description was rejected by the safety system and the automatic prompt adjustment failed: %s',
+                (string) $outcome->error?->getMessage(),
+            )
+            : sprintf(
+                'The character reference prompt was rejected by the provider\'s safety system after %d automatic prompt adjustment(s). Edit the character description and try again.',
+                $outcome->rewrites,
+            );
+
+        DB::transaction(function () use ($job, $outcome, $message): void {
+            $job->update([
+                'status' => GenerationJobStatus::Failed,
+                'finished_at' => now(),
+                'error_class' => mb_substr($outcome->error !== null ? $outcome->error::class : self::class, 0, 120),
+                'error_message' => mb_substr($message, 0, 2000),
+                'result' => ['safety_recovery' => $outcome->meta()],
+                'attempts' => max($job->attempts, DB::table('provider_calls')->where('generation_job_id', $job->id)->count()),
+            ]);
+        });
     }
 
     private function failJob(GenerationJob $job, Throwable $exception): void

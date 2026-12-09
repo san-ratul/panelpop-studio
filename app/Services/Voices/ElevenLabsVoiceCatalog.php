@@ -2,11 +2,11 @@
 
 namespace App\Services\Voices;
 
+use App\AI\Exceptions\ProviderConfigurationException;
 use App\AI\ProviderManager;
 use App\AI\Providers\ElevenLabs\ElevenLabsTtsProvider;
 use App\AI\Support\SecretRedactor;
 use App\Enums\ProviderCapability;
-use App\Exceptions\ProviderConfigurationException;
 use App\Models\ElevenLabsVoice;
 use Carbon\CarbonInterface;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -29,37 +29,107 @@ final class ElevenLabsVoiceCatalog
         'elevenlabs.io',
     ];
 
+    /** Safety cap for the full-sync loop (CLI/tests); web sync is chunked. */
+    private const MAX_SHARED_PAGES = 400;
+
     public function __construct(
         private readonly ProviderManager $providers,
     ) {}
 
     /**
-     * Refresh the cached catalog from the provider. Returns the number of
-     * voices stored.
+     * Refresh the cached catalog from the provider's ACCOUNT voices and
+     * shared library pages until exhausted. Prefer syncAccountVoices() +
+     * syncSharedPage() for request-scoped syncs — this full variant is for
+     * CLI/tests. Returns the number of upserted voices.
      */
     public function sync(): int
     {
+        $count = $this->syncAccountVoices();
+
+        $page = 1;
+
+        do {
+            $result = $this->syncSharedPage($page);
+            $count += $result['synced'];
+            $page++;
+        } while ($result['has_more'] && $page <= self::MAX_SHARED_PAGES);
+
+        return $count;
+    }
+
+    /**
+     * Sync the account's own voices (premade + cloned, GET /v1/voices).
+     * These are the voices the account can ALWAYS use for TTS.
+     */
+    public function syncAccountVoices(): int
+    {
         $voices = $this->adapter()->listVoices();
 
-        DB::transaction(function () use ($voices): void {
-            ElevenLabsVoice::query()->delete();
+        return $this->upsertVoices($voices, 'account');
+    }
 
+    /**
+     * Sync ONE page (≤ 100 voices) of the provider's shared voice library.
+     * Upsert-by-voice_id makes repeated syncs and overlapping pages
+     * duplicate-free. Returns the page cursor for the caller-driven loop.
+     *
+     * @return array{synced: int, page: int, has_more: bool, provider_total: ?int}
+     */
+    public function syncSharedPage(int $page): array
+    {
+        $result = $this->adapter()->listSharedVoicesPage($page);
+
+        $synced = $this->upsertVoices($result['voices'], 'shared');
+
+        return [
+            'synced' => $synced,
+            'page' => $page,
+            'has_more' => $result['has_more'],
+            'provider_total' => $result['total'],
+        ];
+    }
+
+    /**
+     * Upsert provider voice objects into the cache table, keyed by the
+     * provider's voice_id (unique) — never duplicates, never wipes.
+     *
+     * @param  list<array<string, mixed>>  $voices
+     */
+    private function upsertVoices(array $voices, string $source): int
+    {
+        $syncedAt = now();
+
+        DB::transaction(function () use ($voices, $source, $syncedAt): void {
             foreach ($voices as $voice) {
                 $labels = is_array($voice['labels'] ?? null) ? $voice['labels'] : [];
 
-                ElevenLabsVoice::query()->create([
+                // Shared-library voices expose gender/age/accent/use_case as
+                // top-level fields; account voices carry them in `labels`.
+                $attributes = [
                     'voice_id' => (string) ($voice['voice_id'] ?? ''),
                     'name' => (string) ($voice['name'] ?? 'Unnamed voice'),
                     'category' => $this->stringOrNull($voice['category'] ?? null, 60),
-                    'gender' => $this->stringOrNull($labels['gender'] ?? null, 40),
-                    'age' => $this->stringOrNull($labels['age'] ?? null, 40),
-                    'accent' => $this->stringOrNull($labels['accent'] ?? null, 80),
-                    'use_case' => $this->stringOrNull($labels['use_case'] ?? null, 80),
+                    'gender' => $this->stringOrNull($voice['gender'] ?? $labels['gender'] ?? null, 40),
+                    'age' => $this->stringOrNull($voice['age'] ?? $labels['age'] ?? null, 40),
+                    'accent' => $this->stringOrNull($voice['accent'] ?? $labels['accent'] ?? null, 80),
+                    'language' => $this->stringOrNull($voice['language'] ?? null, 20),
+                    'use_case' => $this->stringOrNull($voice['use_case'] ?? $labels['use_case'] ?? null, 80),
                     'description' => $this->stringOrNull($voice['description'] ?? null, 2000),
                     'preview_url' => $this->safePreviewUrl($voice['preview_url'] ?? null),
+                    'free_users_allowed' => ! isset($voice['free_users_allowed']) || (bool) $voice['free_users_allowed'],
                     'labels' => $labels === [] ? null : $labels,
-                    'synced_at' => now(),
-                ]);
+                    'source' => $source,
+                    'synced_at' => $syncedAt,
+                ];
+
+                if ($attributes['voice_id'] === '') {
+                    continue;
+                }
+
+                ElevenLabsVoice::query()->updateOrCreate(
+                    ['voice_id' => $attributes['voice_id']],
+                    $attributes,
+                );
             }
         });
 
@@ -71,7 +141,7 @@ final class ElevenLabsVoiceCatalog
      *
      * @return LengthAwarePaginator<ElevenLabsVoice>
      */
-    public function search(?string $query = null, ?string $gender = null, ?string $category = null, ?string $useCase = null, int $perPage = 24): LengthAwarePaginator
+    public function search(?string $query = null, ?string $gender = null, ?string $category = null, ?string $useCase = null, ?string $language = null, int $perPage = 24): LengthAwarePaginator
     {
         $query = trim((string) $query);
 
@@ -83,9 +153,26 @@ final class ElevenLabsVoiceCatalog
             ->when($gender !== null && $gender !== '', fn ($q) => $q->where('gender', $gender))
             ->when($category !== null && $category !== '', fn ($q) => $q->where('category', $category))
             ->when($useCase !== null && $useCase !== '', fn ($q) => $q->where('use_case', $useCase))
+            ->when($language !== null && $language !== '', fn ($q) => $q->where('language', $language))
             ->orderBy('name')
             ->paginate($perPage)
             ->withQueryString();
+    }
+
+    /**
+     * Distinct filter facet values for the library/picker UIs (ordered,
+     * non-null — small lists cached per request).
+     *
+     * @return array{genders: list<string>, categories: list<string>, use_cases: list<string>, languages: list<string>}
+     */
+    public function facets(): array
+    {
+        return [
+            'genders' => ElevenLabsVoice::query()->whereNotNull('gender')->distinct()->orderBy('gender')->pluck('gender')->all(),
+            'categories' => ElevenLabsVoice::query()->whereNotNull('category')->distinct()->orderBy('category')->pluck('category')->all(),
+            'use_cases' => ElevenLabsVoice::query()->whereNotNull('use_case')->distinct()->orderBy('use_case')->pluck('use_case')->all(),
+            'languages' => ElevenLabsVoice::query()->whereNotNull('language')->distinct()->orderBy('language')->pluck('language')->all(),
+        ];
     }
 
     public function lastSyncedAt(): ?CarbonInterface

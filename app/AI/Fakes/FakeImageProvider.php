@@ -19,17 +19,18 @@ final class FakeImageProvider implements ImageProvider
 
     public function __construct(private readonly FakeProviderScenario $scenario) {}
 
-    public function generateCharacterReference(CharacterBrief $character, string $style): ImageResult
+    public function generateCharacterReference(CharacterBrief $character, string $style, ?string $promptOverride = null): ImageResult
     {
         return $this->render('character_reference', [
             'name' => $character->name,
             'description' => $character->description,
             'consistency_notes' => $character->consistencyNotes,
             'style' => $style,
+            'prompt_override' => $promptOverride,
         ]);
     }
 
-    public function generateSceneImage(SceneBrief $scene, array $characterReferences): ImageResult
+    public function generateSceneImage(SceneBrief $scene, array $characterReferences, ?string $promptOverride = null): ImageResult
     {
         return $this->render('scene_image', [
             'number' => $scene->number,
@@ -39,6 +40,7 @@ final class FakeImageProvider implements ImageProvider
                 fn (CharacterBrief $character): string => $character->name,
                 $characterReferences,
             ),
+            'prompt_override' => $promptOverride,
         ]);
     }
 

@@ -133,6 +133,36 @@ class RenderLockTest extends TestCase
         $this->assertSame(ProjectStatus::Failed, $project->refresh()->status);
     }
 
+    public function test_the_sweep_cancels_stale_rows_of_any_job_type_and_leaves_live_ones(): void
+    {
+        $video = $this->createRenderableProject($this->user);
+
+        // A worker crash / retry_after re-pickup can leave a pipeline row
+        // running forever; the sweep must recover it like render rows.
+        $stalePipeline = $video->generationJobs()->create([
+            'type' => GenerationJobType::FullVideoPipeline,
+            'status' => GenerationJobStatus::Running,
+            'attempts' => 1,
+            'max_attempts' => 1,
+            'progress' => 35,
+        ]);
+
+        $stalePipeline->forceFill(['updated_at' => now()->subHours(3)])->saveQuietly();
+
+        $liveImage = $video->generationJobs()->create([
+            'type' => GenerationJobType::SceneImage,
+            'status' => GenerationJobStatus::Running,
+            'attempts' => 1,
+            'max_attempts' => 1,
+        ]);
+
+        $this->artisan('render:sweep-stale')->assertSuccessful();
+
+        $this->assertSame(GenerationJobStatus::Cancelled, $stalePipeline->refresh()->status);
+        $this->assertStringContainsString('appeared stuck', (string) $stalePipeline->error_message);
+        $this->assertSame(GenerationJobStatus::Running, $liveImage->refresh()->status);
+    }
+
     public function test_the_sweep_restores_a_completed_status_when_a_video_exists(): void
     {
         $video = $this->createRenderableProject($this->user);

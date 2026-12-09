@@ -20,10 +20,13 @@ use Illuminate\Database\Eloquent\Model;
     'gender',
     'age',
     'accent',
+    'language',
     'use_case',
     'description',
     'preview_url',
+    'free_users_allowed',
     'labels',
+    'source',
     'synced_at',
 ])]
 class ElevenLabsVoice extends Model
@@ -35,6 +38,7 @@ class ElevenLabsVoice extends Model
     {
         return [
             'labels' => 'array',
+            'free_users_allowed' => 'boolean',
             'synced_at' => 'datetime',
         ];
     }

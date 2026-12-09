@@ -33,5 +33,8 @@ final class SceneAnimationBrief
          * file on the artifact disk that the clip should speak in sync. */
         public readonly ?string $audioDisk = null,
         public readonly ?string $audioPath = null,
+        /** Requested clip resolution tier (verified catalog labels, e.g.
+         * '768p'); the adapter validates it against the model's tier map. */
+        public readonly ?string $resolution = null,
     ) {}
 }

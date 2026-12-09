@@ -322,6 +322,24 @@ final class OpenAIPayloadValidator
     }
 
     /**
+     * Validates a safety-prompt-rewrite payload: the rewritten prompt must be
+     * present, non-empty and within the image prompt length bound.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array{prompt: string}
+     */
+    public static function promptSafetyRewrite(array $payload): array
+    {
+        $prompt = self::stringField($payload, 'prompt', self::MAX_IMAGE_PROMPT);
+
+        if ($prompt === '') {
+            throw self::invalid('the rewritten "prompt" is empty');
+        }
+
+        return ['prompt' => $prompt];
+    }
+
+    /**
      * Validates the optional scene motion plan object.
      *
      * @return array{action: ?string, camera: ?string, environment: ?string}|null

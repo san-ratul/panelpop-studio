@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\AI\Support\VoiceCatalog;
+use App\Models\ElevenLabsVoice;
 
 /**
  * Age-based voice resolution from EXPLICIT character metadata (age_years +
@@ -12,6 +13,11 @@ use App\AI\Support\VoiceCatalog;
  * starting point the user confirms on the character page (and can preview).
  *
  * Provider behavior:
+ * - elevenlabs (PRIMARY provider): suggests a voice from the SYNCED provider
+ *   library matched by gender + age labels (child/teen bands prefer young
+ *   age labels). Provider labels are unverified — the note tells the user
+ *   to preview before relying on the suggestion. Empty library → no
+ *   suggestion.
  * - replicate (minimax/speech-02-turbo): suggests a system voice_id per age
  *   band + gender. These voices are youthful-LEANING system voices whose
  *   actual child-likeness must be verified with real samples before the
@@ -35,6 +41,10 @@ final class AgeVoiceResolver
 
         $band = self::band($ageYears);
         $gender = in_array($gender, ['female', 'male', 'neutral'], true) ? $gender : 'neutral';
+
+        if ((string) config('ai.env.tts.provider') === 'elevenlabs') {
+            return self::elevenLabsSuggestion($band, $gender, $ageYears);
+        }
 
         if ((string) config('ai.env.tts.provider') === 'replicate') {
             $voice = self::replicateVoice($band, $gender);
@@ -85,6 +95,56 @@ final class AgeVoiceResolver
         return null;
     }
 
+    /**
+     * ElevenLabs suggestion from the synced voice library: gender match,
+     * young age labels preferred for child/teen bands, account voices
+     * (always usable) and free-tier-allowed voices first. Falls back from
+     * young-labeled → any gender-matched → any usable voice; an empty
+     * library yields no suggestion.
+     */
+    private static function elevenLabsSuggestion(string $band, string $gender, int $ageYears): ?array
+    {
+        $genderMatch = in_array($gender, ['female', 'male'], true) ? $gender : null;
+
+        $pick = static function (bool $youngOnly) use ($genderMatch): ?ElevenLabsVoice {
+            $query = ElevenLabsVoice::query()
+                ->orderByRaw("source = 'account' desc")
+                ->orderByRaw('free_users_allowed desc')
+                ->orderBy('name');
+
+            if ($genderMatch !== null) {
+                $query->where('gender', $genderMatch);
+            }
+
+            if ($youngOnly) {
+                $query->where(static fn ($w) => $w
+                    ->where('age', 'like', '%child%')
+                    ->orWhere('age', 'like', '%young%')
+                    ->orWhere('age', 'like', '%teen%'));
+            }
+
+            return $query->first();
+        };
+
+        $young = $band === 'child' || $band === 'teen';
+
+        $voice = $pick($young) ?? ($young ? $pick(false) : null);
+
+        if ($voice === null) {
+            return null;
+        }
+
+        return [
+            'voice' => $voice->voice_id,
+            'note' => sprintf(
+                'Suggested from the synced ElevenLabs library for age %d (%s): %s — preview it first; provider age/gender labels are unverified.',
+                $ageYears,
+                $gender,
+                $voice->name,
+            ),
+        ];
+    }
+
     private static function band(int $ageYears): string
     {
         return match (true) {
@@ -118,9 +178,17 @@ final class AgeVoiceResolver
 
     /**
      * Human label for a suggested voice (provider-aware) — used by the UI.
+     * ElevenLabs voice_ids are opaque, so the synced library supplies the
+     * real voice name.
      */
     public static function voiceLabel(string $voice): string
     {
+        if ((string) config('ai.env.tts.provider') === 'elevenlabs') {
+            $name = ElevenLabsVoice::query()->where('voice_id', $voice)->value('name');
+
+            return is_string($name) && $name !== '' ? $name : $voice;
+        }
+
         foreach (VoiceCatalog::voiceGroups() as $group) {
             foreach ($group['options'] as $option) {
                 if ($option['value'] === $voice) {

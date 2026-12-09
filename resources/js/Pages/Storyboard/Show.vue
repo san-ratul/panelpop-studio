@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import AddDialogueLine from '@/Components/AddDialogueLine.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import CollapsibleSection from '@/Components/CollapsibleSection.vue';
+import JobReports from '@/Components/JobReports.vue';
 import BaseButton from '@/Components/Form/BaseButton.vue';
 import FieldError from '@/Components/Form/FieldError.vue';
 import SelectInput from '@/Components/Form/SelectInput.vue';
@@ -171,6 +172,32 @@ const animatingSceneId = ref(null);
 const latestPlanJob = computed(() => props.planJobs[0] ?? null);
 
 const anyJobActive = computed(() => props.planJobActive || props.imageJobActive || props.videoJobActive || props.referenceJobActive || props.voiceJobActive || props.pipelineJobActive);
+
+// All background-job reports shown behind the Reports button: running jobs
+// get a live count, failures a red count and safety-adjusted/duration
+// warnings an amber count.
+const storyboardJobs = computed(() => [
+    ...props.pipelineJobs,
+    ...props.planJobs,
+    ...props.referenceJobs,
+    ...props.imageJobs,
+    ...props.videoJobs,
+]);
+
+const storyboardActiveCount = computed(
+    () => storyboardJobs.value.filter((job) => ['queued', 'running'].includes(job.status)).length,
+);
+
+const storyboardErrorCount = computed(
+    () => storyboardJobs.value.filter((job) => job.status === 'failed').length,
+);
+
+const storyboardWarningCount = computed(
+    () => storyboardJobs.value.filter(
+        (job) => job.status !== 'failed'
+            && (job.result?.safety_recovery?.adjusted || job.result?.duration_warning),
+    ).length,
+);
 
 const latestPipelineJob = computed(() => props.pipelineJobs[0] ?? null);
 
@@ -427,6 +454,56 @@ function generateSceneImage(scene) {
     });
 }
 
+// Safety Prompt Recovery: one shared prompt form for the scene whose recovery
+// panel is open (adjusted-prompt inspection, manual edit and retry).
+const recoveryTargetId = ref(null);
+const recoveryForm = useForm({
+    image_prompt: '',
+});
+
+function recoveryPanelVisible(scene) {
+    return recoveryTargetId.value === `scene-${scene.id}`;
+}
+
+function toggleRecoveryPanel(scene, prefillPrompt) {
+    if (recoveryPanelVisible(scene)) {
+        recoveryTargetId.value = null;
+        return;
+    }
+
+    recoveryTargetId.value = `scene-${scene.id}`;
+    recoveryForm.image_prompt = prefillPrompt ?? scene.adjusted_image_prompt ?? scene.image_prompt;
+}
+
+// Latest failed scene-image job with recorded safety recovery for this scene.
+function sceneRecoveryFailure(scene) {
+    if (scene.status !== 'failed') {
+        return null;
+    }
+
+    const job = props.imageJobs.find(
+        (candidate) => candidate.payload?.scene_id === scene.id
+            && candidate.status === 'failed'
+            && candidate.result?.safety_recovery,
+    );
+
+    return job ? { job, recovery: job.result.safety_recovery } : null;
+}
+
+function regenerateSceneImage(scene) {
+    recoveryForm
+        .transform((data) => ({
+            image_prompt: data.image_prompt === '' ? null : data.image_prompt,
+        }))
+        .post(route('scenes.generate-image', [props.project.id, props.video.id, scene.id]), {
+            preserveScroll: true,
+            onSuccess: () => {
+                recoveryTargetId.value = null;
+                startPolling();
+            },
+        });
+}
+
 function generateSceneVideo(scene) {
     animatingSceneId.value = scene.id;
 
@@ -539,12 +616,243 @@ if (anyJobActive.value) {
         </div>
 
         <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-500">
-            <p v-if="video.generation_mode !== 'animated'">
-                Switch the generation mode to AI animated video in the video settings
-            </p>
             <p v-if="animatedCostTotal && video.generation_mode === 'animated'">
                 Estimated cost to animate all {{ scenes.length }} scene(s): {{ animatedCostTotal }} (model {{ video.video_model }})
             </p>
+        </div>
+
+        <div class="mt-4 flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+            <div class="flex flex-wrap items-center gap-3">
+                <BaseButton
+                    variant="secondary"
+                    :disabled="assignVoicesBusy"
+                    @click="assignVoices"
+                >
+                    <span
+                        v-if="assignVoicesBusy"
+                        class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-gray-300 border-t-gray-600"
+                        aria-hidden="true"
+                    />
+                    {{ assignVoicesBusy ? 'Assigning voices…' : 'Assign voices with AI' }}
+                </BaseButton>
+                <p class="text-sm text-gray-500">
+                    Let the AI pick speaker, emotion and delivery for dialogue lines missing them.
+                </p>
+            </div>
+            <JobReports
+                v-if="storyboardJobs.length > 0"
+                title="Generation reports"
+                align="end"
+                :active-count="storyboardActiveCount"
+                :error-count="storyboardErrorCount"
+                :warning-count="storyboardWarningCount"
+            >
+                <div class="space-y-6">
+                    <section
+                        v-if="pipelineJobs.length > 0"
+                        class="space-y-3"
+                    >
+                        <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            Full-video pipeline
+                        </h3>
+                        <div
+                            v-for="job in pipelineJobs"
+                            :key="`pipeline-${job.id}`"
+                            class="rounded-md border p-3 text-sm"
+                            :class="{
+                                'border-gray-200 bg-gray-50 text-gray-700': ['succeeded', 'cancelled'].includes(job.status),
+                                'border-indigo-300 bg-white text-indigo-800': ['queued', 'running'].includes(job.status),
+                                'border-red-200 bg-red-50 text-red-700': job.status === 'failed',
+                            }"
+                        >
+                            <div class="flex flex-wrap items-center justify-between gap-3">
+                                <span class="font-medium">
+                                    Full-video pipeline #{{ job.id }} — {{ job.status.replaceAll('_', ' ') }}
+                                    <template v-if="['queued', 'running'].includes(job.status) && job.payload?.stage">
+                                        · stage: {{ job.payload.stage }}
+                                    </template>
+                                    <template v-if="job.result?.mode">
+                                        · {{ job.result.mode }} mode · {{ job.result.scenes }} scene(s)
+                                    </template>
+                                </span>
+                                <span class="text-xs text-gray-500">
+                                    attempt {{ job.attempts }}/{{ job.max_attempts }}
+                                </span>
+                            </div>
+                            <div
+                                v-if="['queued', 'running'].includes(job.status)"
+                                class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-indigo-100"
+                            >
+                                <div
+                                    class="h-full rounded-full bg-indigo-600 transition-all"
+                                    :style="{ width: `${Math.max(2, job.progress)}%` }"
+                                />
+                            </div>
+                            <p
+                                v-if="job.error_message"
+                                class="mt-1"
+                            >
+                                {{ job.error_message }}
+                            </p>
+                            <p
+                                v-else-if="job.status === 'succeeded'"
+                                class="mt-1"
+                            >
+                                Video assembled — open the Render page to preview and download the final MP4.
+                            </p>
+                        </div>
+                    </section>
+
+                    <section
+                        v-if="planJobs.length > 0"
+                        class="space-y-3"
+                    >
+                        <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            AI scene plans
+                        </h3>
+                        <div
+                            v-for="job in planJobs"
+                            :key="job.id"
+                            class="rounded-md border p-3 text-sm"
+                            :class="{
+                                'border-gray-200 bg-gray-50 text-gray-700': ['succeeded', 'cancelled'].includes(job.status),
+                                'border-indigo-200 bg-indigo-50 text-indigo-700': ['queued', 'running'].includes(job.status),
+                                'border-red-200 bg-red-50 text-red-700': job.status === 'failed',
+                            }"
+                        >
+                            <div class="flex items-center justify-between gap-3">
+                                <span class="font-medium capitalize">
+                                    AI scene plan #{{ job.id }} — {{ job.status.replaceAll('_', ' ') }}
+                                </span>
+                                <span class="text-xs text-gray-500">
+                                    attempt {{ job.attempts }}/{{ job.max_attempts }}
+                                </span>
+                            </div>
+                            <p
+                                v-if="job.error_message"
+                                class="mt-1"
+                            >
+                                {{ job.error_message }}
+                            </p>
+                            <p
+                                v-else-if="job.status === 'succeeded' && job.result"
+                                class="mt-1"
+                            >
+                                Planned {{ job.result.scenes }} scenes ({{ job.result.characters }} characters), total
+                                {{ job.result.duration_total }} s — edit anything below, then complete the storyboard.
+                            </p>
+                            <p
+                                v-if="job.status === 'succeeded' && job.result?.duration_warning"
+                                class="mt-1 text-amber-700"
+                            >
+                                {{ job.result.duration_warning }}
+                            </p>
+                        </div>
+                    </section>
+
+                    <section
+                        v-if="referenceJobs.length > 0"
+                        class="space-y-3"
+                    >
+                        <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            Character references
+                        </h3>
+                        <div
+                            v-for="job in referenceJobs"
+                            :key="`reference-${job.id}`"
+                            class="rounded-md border p-3 text-sm"
+                            :class="{
+                                'border-gray-200 bg-gray-50 text-gray-700': ['succeeded', 'cancelled'].includes(job.status),
+                                'border-indigo-200 bg-indigo-50 text-indigo-700': ['queued', 'running'].includes(job.status),
+                                'border-red-200 bg-red-50 text-red-700': job.status === 'failed',
+                            }"
+                        >
+                            <div class="flex items-center justify-between gap-3">
+                                <span class="font-medium capitalize">
+                                    Character reference #{{ job.id }}<template v-if="job.payload?.character_name"> — {{ job.payload.character_name }}</template> — {{ job.status.replaceAll('_', ' ') }}
+                                </span>
+                                <span class="text-xs text-gray-500">
+                                    attempt {{ job.attempts }}/{{ job.max_attempts }}
+                                </span>
+                            </div>
+                            <p
+                                v-if="job.error_message"
+                                class="mt-1"
+                            >
+                                {{ job.error_message }}
+                            </p>
+                        </div>
+                    </section>
+
+                    <section
+                        v-if="imageJobs.length > 0"
+                        class="space-y-3"
+                    >
+                        <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            Scene images
+                        </h3>
+                        <div
+                            v-for="job in imageJobs"
+                            :key="`image-${job.id}`"
+                            class="rounded-md border p-3 text-sm"
+                            :class="{
+                                'border-gray-200 bg-gray-50 text-gray-700': ['succeeded', 'cancelled'].includes(job.status),
+                                'border-indigo-200 bg-indigo-50 text-indigo-700': ['queued', 'running'].includes(job.status),
+                                'border-red-200 bg-red-50 text-red-700': job.status === 'failed',
+                            }"
+                        >
+                            <div class="flex items-center justify-between gap-3">
+                                <span class="font-medium capitalize">
+                                    Scene image #{{ job.id }}<template v-if="job.payload?.scene_number"> — scene {{ job.payload.scene_number }}</template> — {{ job.status.replaceAll('_', ' ') }}
+                                </span>
+                                <span class="text-xs text-gray-500">
+                                    attempt {{ job.attempts }}/{{ job.max_attempts }}
+                                </span>
+                            </div>
+                            <p
+                                v-if="job.error_message"
+                                class="mt-1"
+                            >
+                                {{ job.error_message }}
+                            </p>
+                        </div>
+                    </section>
+
+                    <section
+                        v-if="videoJobs.length > 0"
+                        class="space-y-3"
+                    >
+                        <h3 class="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            AI animation
+                        </h3>
+                        <div
+                            v-for="job in videoJobs"
+                            :key="`video-${job.id}`"
+                            class="rounded-md border p-3 text-sm"
+                            :class="{
+                                'border-gray-200 bg-gray-50 text-gray-700': ['succeeded', 'cancelled'].includes(job.status),
+                                'border-indigo-200 bg-indigo-50 text-indigo-700': ['queued', 'running'].includes(job.status),
+                                'border-red-200 bg-red-50 text-red-700': job.status === 'failed',
+                            }"
+                        >
+                            <div class="flex items-center justify-between gap-3">
+                                <span class="font-medium capitalize">
+                                    AI animation #{{ job.id }}<template v-if="job.payload?.scene_number"> — scene {{ job.payload.scene_number }}</template> — {{ job.status.replaceAll('_', ' ') }}
+                                </span>
+                                <span class="text-xs text-gray-500">
+                                    attempt {{ job.attempts }}/{{ job.max_attempts }}
+                                </span>
+                            </div>
+                            <p
+                                v-if="job.error_message"
+                                class="mt-1"
+                            >
+                                {{ job.error_message }}
+                            </p>
+                        </div>
+                    </section>
+                </div>
+            </JobReports>
         </div>
 
         <section class="mt-4 rounded-xl border-2 border-indigo-200 bg-indigo-50/60 p-4 sm:p-5">
@@ -563,21 +871,23 @@ if (anyJobActive.value) {
                     </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-3">
-                    <label class="text-sm text-indigo-900">
-                        <span class="mr-2 font-medium">Mode</span>
-                        <select
-                            v-model="fullVideoForm.mode"
-                            class="rounded-md border border-indigo-300 bg-white px-2 py-1.5 text-sm text-gray-900"
-                            :disabled="pipelineJobActive"
-                        >
-                            <option value="animated">
-                                AI animated
-                            </option>
-                            <option value="still">
-                                Illustrated (still images)
-                            </option>
-                        </select>
-                    </label>
+                    <span
+                        id="fullvideo-mode-label"
+                        class="text-sm font-medium text-indigo-900"
+                    >Mode</span>
+                    <SelectInput
+                        v-model="fullVideoForm.mode"
+                        aria-labelledby="fullvideo-mode-label"
+                        class="w-56"
+                        :disabled="pipelineJobActive"
+                    >
+                        <option value="animated">
+                            AI animated
+                        </option>
+                        <option value="still">
+                            Illustrated (still images)
+                        </option>
+                    </SelectInput>
                     <BaseButton
                         :disabled="pipelineJobActive || !hasReadyStory || fullVideoForm.processing"
                         :title="hasReadyStory ? '' : 'Generate or save a ready story first'"
@@ -593,59 +903,18 @@ if (anyJobActive.value) {
                 </div>
             </div>
             <p
+                v-if="video.generation_mode !== 'animated'"
+                class="mt-3 text-sm font-medium text-amber-700"
+            >
+                Switch the generation mode to AI animated video in the video settings
+            </p>
+            <p
                 v-if="fullVideoForm.errors.full"
                 class="mt-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700"
             >
                 {{ fullVideoForm.errors.full }}
             </p>
         </section>
-
-        <div
-            v-for="job in pipelineJobs"
-            :key="`pipeline-${job.id}`"
-            class="mt-3 rounded-md border p-3 text-sm"
-            :class="{
-                'border-gray-200 bg-gray-50 text-gray-700': ['succeeded', 'cancelled'].includes(job.status),
-                'border-indigo-300 bg-white text-indigo-800': ['queued', 'running'].includes(job.status),
-                'border-red-200 bg-red-50 text-red-700': job.status === 'failed',
-            }"
-        >
-            <div class="flex flex-wrap items-center justify-between gap-3">
-                <span class="font-medium">
-                    Full-video pipeline #{{ job.id }} — {{ job.status.replaceAll('_', ' ') }}
-                    <template v-if="['queued', 'running'].includes(job.status) && job.payload?.stage">
-                        · stage: {{ job.payload.stage }}
-                    </template>
-                    <template v-if="job.result?.mode">
-                        · {{ job.result.mode }} mode · {{ job.result.scenes }} scene(s)
-                    </template>
-                </span>
-                <span class="text-xs text-gray-500">
-                    attempt {{ job.attempts }}/{{ job.max_attempts }}
-                </span>
-            </div>
-            <div
-                v-if="['queued', 'running'].includes(job.status)"
-                class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-indigo-100"
-            >
-                <div
-                    class="h-full rounded-full bg-indigo-600 transition-all"
-                    :style="{ width: `${Math.max(2, job.progress)}%` }"
-                />
-            </div>
-            <p
-                v-if="job.error_message"
-                class="mt-1"
-            >
-                {{ job.error_message }}
-            </p>
-            <p
-                v-else-if="job.status === 'succeeded'"
-                class="mt-1"
-            >
-                Video assembled — open the Render page to preview and download the final MP4.
-            </p>
-        </div>
 
         <p
             v-if="planForm.errors.plan || imageForm.errors.images || videoForm.errors.videos || assignVoicesForm.errors.voices"
@@ -661,123 +930,6 @@ if (anyJobActive.value) {
             {{ animateError }}
         </p>
 
-        <div
-            v-for="job in planJobs"
-            :key="job.id"
-            class="mt-3 rounded-md border p-3 text-sm"
-            :class="{
-                'border-gray-200 bg-gray-50 text-gray-700': ['succeeded', 'cancelled'].includes(job.status),
-                'border-indigo-200 bg-indigo-50 text-indigo-700': ['queued', 'running'].includes(job.status),
-                'border-red-200 bg-red-50 text-red-700': job.status === 'failed',
-            }"
-        >
-            <div class="flex items-center justify-between gap-3">
-                <span class="font-medium capitalize">
-                    AI scene plan #{{ job.id }} — {{ job.status.replaceAll('_', ' ') }}
-                </span>
-                <span class="text-xs text-gray-500">
-                    attempt {{ job.attempts }}/{{ job.max_attempts }}
-                </span>
-            </div>
-            <p
-                v-if="job.error_message"
-                class="mt-1"
-            >
-                {{ job.error_message }}
-            </p>
-            <p
-                v-else-if="job.status === 'succeeded' && job.result"
-                class="mt-1"
-            >
-                Planned {{ job.result.scenes }} scenes ({{ job.result.characters }} characters), total
-                {{ job.result.duration_total }} s — edit anything below, then complete the storyboard.
-            </p>
-            <p
-                v-if="job.status === 'succeeded' && job.result?.duration_warning"
-                class="mt-1 text-amber-700"
-            >
-                {{ job.result.duration_warning }}
-            </p>
-        </div>
-
-        <div
-            v-for="job in referenceJobs"
-            :key="`reference-${job.id}`"
-            class="mt-3 rounded-md border p-3 text-sm"
-            :class="{
-                'border-gray-200 bg-gray-50 text-gray-700': ['succeeded', 'cancelled'].includes(job.status),
-                'border-indigo-200 bg-indigo-50 text-indigo-700': ['queued', 'running'].includes(job.status),
-                'border-red-200 bg-red-50 text-red-700': job.status === 'failed',
-            }"
-        >
-            <div class="flex items-center justify-between gap-3">
-                <span class="font-medium capitalize">
-                    Character reference #{{ job.id }}<template v-if="job.payload?.character_name"> — {{ job.payload.character_name }}</template> — {{ job.status.replaceAll('_', ' ') }}
-                </span>
-                <span class="text-xs text-gray-500">
-                    attempt {{ job.attempts }}/{{ job.max_attempts }}
-                </span>
-            </div>
-            <p
-                v-if="job.error_message"
-                class="mt-1"
-            >
-                {{ job.error_message }}
-            </p>
-        </div>
-
-        <div
-            v-for="job in imageJobs"
-            :key="`image-${job.id}`"
-            class="mt-3 rounded-md border p-3 text-sm"
-            :class="{
-                'border-gray-200 bg-gray-50 text-gray-700': ['succeeded', 'cancelled'].includes(job.status),
-                'border-indigo-200 bg-indigo-50 text-indigo-700': ['queued', 'running'].includes(job.status),
-                'border-red-200 bg-red-50 text-red-700': job.status === 'failed',
-            }"
-        >
-            <div class="flex items-center justify-between gap-3">
-                <span class="font-medium capitalize">
-                    Scene image #{{ job.id }}<template v-if="job.payload?.scene_number"> — scene {{ job.payload.scene_number }}</template> — {{ job.status.replaceAll('_', ' ') }}
-                </span>
-                <span class="text-xs text-gray-500">
-                    attempt {{ job.attempts }}/{{ job.max_attempts }}
-                </span>
-            </div>
-            <p
-                v-if="job.error_message"
-                class="mt-1"
-            >
-                {{ job.error_message }}
-            </p>
-        </div>
-
-        <div
-            v-for="job in videoJobs"
-            :key="`video-${job.id}`"
-            class="mt-3 rounded-md border p-3 text-sm"
-            :class="{
-                'border-gray-200 bg-gray-50 text-gray-700': ['succeeded', 'cancelled'].includes(job.status),
-                'border-indigo-200 bg-indigo-50 text-indigo-700': ['queued', 'running'].includes(job.status),
-                'border-red-200 bg-red-50 text-red-700': job.status === 'failed',
-            }"
-        >
-            <div class="flex items-center justify-between gap-3">
-                <span class="font-medium capitalize">
-                    AI animation #{{ job.id }}<template v-if="job.payload?.scene_number"> — scene {{ job.payload.scene_number }}</template> — {{ job.status.replaceAll('_', ' ') }}
-                </span>
-                <span class="text-xs text-gray-500">
-                    attempt {{ job.attempts }}/{{ job.max_attempts }}
-                </span>
-            </div>
-            <p
-                v-if="job.error_message"
-                class="mt-1"
-            >
-                {{ job.error_message }}
-            </p>
-        </div>
-
         <p
             v-if="completeForm.errors.duration_sum || completeForm.errors.status"
             class="mt-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700"
@@ -791,24 +943,6 @@ if (anyJobActive.value) {
         >
             {{ reorderForm.errors.scene_ids }}
         </p>
-
-        <div class="mt-6 flex flex-wrap items-center gap-3">
-            <BaseButton
-                variant="secondary"
-                :disabled="assignVoicesBusy"
-                @click="assignVoices"
-            >
-                <span
-                    v-if="assignVoicesBusy"
-                    class="h-3.5 w-3.5 animate-spin rounded-full border-2 border-gray-300 border-t-gray-600"
-                    aria-hidden="true"
-                />
-                {{ assignVoicesBusy ? 'Assigning voices…' : 'Assign voices with AI' }}
-            </BaseButton>
-            <p class="text-sm text-gray-500">
-                Let the AI pick speaker, emotion and delivery for dialogue lines missing them.
-            </p>
-        </div>
 
         <div class="mt-6 grid items-start gap-4 lg:grid-cols-2 2xl:grid-cols-3">
             <p
@@ -839,6 +973,13 @@ if (anyJobActive.value) {
                                 aria-hidden="true"
                             />
                             {{ sceneStateBadge(scene).label }}
+                        </span>
+                        <span
+                            v-if="scene.image_prompt_adjusted"
+                            class="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700"
+                            title="The prompt was rejected by the provider's safety system and automatically adjusted"
+                        >
+                            Prompt adjusted for safety
                         </span>
                     </div>
                     <div class="flex gap-2 text-xs">
@@ -1019,6 +1160,86 @@ if (anyJobActive.value) {
                     >
                         {{ scene.error_message }}
                     </p>
+
+                    <div
+                        v-if="sceneRecoveryFailure(scene)"
+                        class="space-y-2 rounded-md border border-red-200 bg-red-50 p-2 text-xs"
+                    >
+                        <p class="font-medium text-red-700">
+                            {{ sceneRecoveryFailure(scene).job.error_message }}
+                        </p>
+                        <p
+                            v-if="sceneRecoveryFailure(scene).recovery.final_prompt"
+                            class="text-red-600"
+                        >
+                            Last attempted prompt: {{ sceneRecoveryFailure(scene).recovery.final_prompt }}
+                        </p>
+                        <TextArea
+                            :id="`recovery-failed-prompt-${scene.id}`"
+                            v-model="recoveryForm.image_prompt"
+                            rows="3"
+                            label="Adjusted prompt"
+                            description="Edit the prompt and retry the image generation with it."
+                            :error="recoveryForm.errors.image_prompt"
+                        />
+                        <div>
+                            <BaseButton
+                                variant="outline"
+                                class="!py-1.5 text-xs"
+                                :disabled="recoveryForm.processing"
+                                @click="regenerateSceneImage(scene)"
+                            >
+                                Retry generation
+                            </BaseButton>
+                        </div>
+                    </div>
+
+                    <div
+                        v-if="scene.image_prompt_adjusted"
+                        class="space-y-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-xs"
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-medium text-amber-700">Prompt adjusted for safety</span>
+                            <button
+                                type="button"
+                                class="font-medium text-amber-700 hover:text-amber-900"
+                                @click="toggleRecoveryPanel(scene, scene.adjusted_image_prompt)"
+                            >
+                                {{ recoveryPanelVisible(scene) ? 'Hide' : 'View & edit prompts' }}
+                            </button>
+                        </div>
+                        <div
+                            v-if="recoveryPanelVisible(scene)"
+                            class="space-y-2"
+                        >
+                            <p class="text-gray-600">
+                                <span class="font-semibold text-gray-700">Original prompt: </span>
+                                {{ scene.original_image_prompt }}
+                            </p>
+                            <p class="text-gray-600">
+                                <span class="font-semibold text-gray-700">Adjusted prompt (used): </span>
+                                {{ scene.adjusted_image_prompt }}
+                            </p>
+                            <TextArea
+                                :id="`recovery-success-prompt-${scene.id}`"
+                                v-model="recoveryForm.image_prompt"
+                                rows="3"
+                                label="Edit adjusted prompt"
+                                description="Edit the prompt and regenerate the image with it."
+                                :error="recoveryForm.errors.image_prompt"
+                            />
+                            <div>
+                                <BaseButton
+                                    variant="outline"
+                                    class="!py-1.5 text-xs"
+                                    :disabled="recoveryForm.processing"
+                                    @click="regenerateSceneImage(scene)"
+                                >
+                                    Regenerate with this prompt
+                                </BaseButton>
+                            </div>
+                        </div>
+                    </div>
 
                     <div
                         v-if="detailsVisible(scene.id)"

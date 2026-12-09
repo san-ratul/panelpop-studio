@@ -1,8 +1,11 @@
 <script setup>
+import { computed } from 'vue';
 import { Link, useForm } from '@inertiajs/vue3';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import BaseButton from '@/Components/Form/BaseButton.vue';
+import CheckboxInput from '@/Components/Form/CheckboxInput.vue';
 import SelectInput from '@/Components/Form/SelectInput.vue';
+import TextArea from '@/Components/Form/TextArea.vue';
 import TextInput from '@/Components/Form/TextInput.vue';
 import { buttonVariants } from '@/Components/Form/buttonVariants.js';
 
@@ -29,12 +32,22 @@ const props = defineProps({
     },
 });
 
+const isStorySeries = computed(() => props.toolPreset?.story_series === true);
+
 const form = useForm({
     title: '',
     presentation_mode: props.toolPreset?.presentation_mode || 'narrator',
     target_duration_seconds: 60,
     visual_style: props.toolPreset?.visual_style || 'simple_2d_cartoon',
     language: 'en',
+    ...(isStorySeries.value ? {
+        settings: {
+            tool_preset: props.toolPreset.slug,
+            story_idea: '',
+            planned_episodes: 10,
+            story_continuity: true,
+        },
+    } : {}),
 });
 
 function submit() {
@@ -46,7 +59,7 @@ function submit() {
     <AppLayout :auth-user="authUser">
         <div v-if="toolPreset" class="mb-4 rounded-lg border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-800">
             <span class="font-semibold">Tool preset: {{ toolPreset.label }}</span>
-            — style and presentation mode are prefilled; adjust freely.
+            — {{ toolPreset.story_series ? 'storytelling settings are prefilled, adjust freely.' : 'style and presentation mode are prefilled; adjust freely.' }}
         </div>
 
         <h1 class="text-2xl font-semibold text-gray-900">New project</h1>
@@ -63,6 +76,19 @@ function submit() {
                 required
                 maxlength="255"
                 :error="form.errors.title"
+            />
+
+            <TextArea
+                v-if="isStorySeries"
+                id="story_idea"
+                v-model="form.settings.story_idea"
+                label="Story idea"
+                required
+                rows="5"
+                maxlength="10000"
+                placeholder="Describe your story, its characters, and the world they live in..."
+                description="Start with a short idea. You can expand the story into multiple episodes after creating the project."
+                :error="form.errors['settings.story_idea']"
             />
 
             <SelectInput
@@ -121,6 +147,34 @@ function submit() {
                     {{ language.label }}
                 </option>
             </SelectInput>
+
+            <template v-if="isStorySeries">
+                <TextInput
+                    id="planned_episodes"
+                    v-model.number="form.settings.planned_episodes"
+                    type="number"
+                    label="Number of episodes"
+                    required
+                    min="1"
+                    max="100"
+                    step="1"
+                    class="w-full sm:w-40"
+                    description="Planned episode count for the series — videos are still created one at a time."
+                    :error="form.errors['settings.planned_episodes']"
+                />
+
+                <div>
+                    <CheckboxInput
+                        id="story_continuity"
+                        v-model="form.settings.story_continuity"
+                    >
+                        Maintain story continuity
+                    </CheckboxInput>
+                    <p class="mt-1 text-sm text-gray-500">
+                        Future episodes can inherit relevant story context from previous episodes.
+                    </p>
+                </div>
+            </template>
 
             <p class="text-sm text-gray-500">
                 These become the project defaults that every new video inherits; each video can override them

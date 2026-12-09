@@ -6,11 +6,13 @@ use App\AI\Contracts\VideoProviderCapabilities;
 use App\AI\Contracts\VideoTaskHandle;
 use App\AI\Contracts\VideoTaskStatus;
 use App\AI\Exceptions\ProviderException;
+use App\AI\Exceptions\ProviderRequestException;
 use App\AI\Inputs\SceneAnimationBrief;
 use App\AI\ProviderCallContext;
 use App\AI\ProviderGateway;
 use App\AI\ProviderManager;
 use App\AI\ResolvedProvider;
+use App\AI\Support\VideoClipDuration;
 use App\Enums\GenerationJobStatus;
 use App\Enums\GenerationJobType;
 use App\Enums\ProviderCapability;
@@ -49,7 +51,7 @@ use Throwable;
  */
 final class GenerateSceneVideoJob implements ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use Dispatchable, FailsGenerationJob, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries = 1;
 
@@ -160,9 +162,20 @@ final class GenerateSceneVideoJob implements ShouldQueue
         $brief = $this->briefFor($video, $scene, $caps);
         $model = $video->effectiveVideoModel();
 
+        // The provider creates the clip length the model supports nearest to
+        // (≥) the scene duration — bill THAT, not the scene duration, so the
+        // pre-call estimate, credit hold and daily budget match the real
+        // provider spend (a longer scene is covered by a last-frame hold).
+        $clipSeconds = VideoClipDuration::resolve(
+            (int) ceil($scene->duration_seconds),
+            $caps->supportedDurations,
+            [(int) ceil($scene->duration_seconds)],
+        );
+
         $estimateInput = [
             'kind' => 'scene_video',
-            'seconds' => (int) ceil($scene->duration_seconds),
+            'seconds' => $clipSeconds,
+            'resolution' => $video->effectiveVideoResolution(),
         ];
 
         /** @var VideoTaskHandle $handle */
@@ -181,7 +194,7 @@ final class GenerateSceneVideoJob implements ShouldQueue
         $status = $this->pollUntilTerminal($resolved, $job, $handle, $video);
 
         if ($status->state !== 'succeeded' || $status->outputUrls === []) {
-            throw new ProviderException(
+            throw new ProviderRequestException(
                 $status->failureReason ?? 'The AI video task ended without output.',
             );
         }
@@ -196,6 +209,7 @@ final class GenerateSceneVideoJob implements ShouldQueue
             // scene duration; the render trims/holds as needed.
             'duration_ms' => (int) round($brief->durationSeconds * 1000),
             'native_audio' => $brief->withNativeAudio,
+            'resolution' => $video->effectiveVideoResolution(),
             'width' => 720,
             'height' => 1280,
         ], $job);
@@ -253,7 +267,7 @@ final class GenerateSceneVideoJob implements ShouldQueue
             $lastProgress = min(95, $progress);
         }
 
-        throw new ProviderException(
+        throw new ProviderRequestException(
             'The AI video task did not finish in time. The provider may still be rendering — retry the scene in a moment.',
         );
     }
@@ -327,6 +341,7 @@ final class GenerateSceneVideoJob implements ShouldQueue
             withNativeAudio: $nativeSpeech ? ($dialogue !== [] && $capabilities->supportsNativeAudio) : $withNativeAudio,
             audioDisk: $audioDisk,
             audioPath: $audioPath,
+            resolution: $video->effectiveVideoResolution(),
         );
     }
 

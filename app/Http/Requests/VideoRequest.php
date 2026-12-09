@@ -53,6 +53,33 @@ class VideoRequest extends FormRequest
                     }
                 },
             ],
+            // Clip resolution tier: must be one the selected model lists
+            // (the verified catalog carries only tiers at or above the
+            // product quality floor). The adapter re-validates the pair at
+            // generation time for model changes made outside this request.
+            'settings.video_resolution' => [
+                'sometimes',
+                'nullable',
+                'string',
+                'max:20',
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    if ($value === null || $value === '') {
+                        return; // inherit the model's catalog default
+                    }
+
+                    $model = $this->input('settings.video_model');
+
+                    if (! is_string($model) || $model === '' || ! VideoModelCatalog::isValidModel($model)) {
+                        return; // the model rule (or the adapter) handles it
+                    }
+
+                    $tiers = VideoModelCatalog::resolutionsFor($model);
+
+                    if ($tiers !== null && ! array_key_exists((string) $value, $tiers)) {
+                        $fail('The selected resolution is not offered by the selected AI video model.');
+                    }
+                },
+            ],
         ];
     }
 

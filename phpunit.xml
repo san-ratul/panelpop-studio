@@ -52,6 +52,9 @@
         <env name="MUSIC_PROVIDER" value=""/>
         <env name="MUSIC_MODEL" value=""/>
         <env name="MUSIC_API_KEY" value=""/>
+        <env name="VIDEO_PROVIDER" value=""/>
+        <env name="VIDEO_MODEL" value=""/>
+        <env name="VIDEO_API_KEY" value=""/>
         <env name="DAILY_PROVIDER_BUDGET_USD" value=""/>
         <env name="PROVIDER_CREDENTIAL_STORE" value="env"/>
         <env name="OPENAI_BASE_URL" value="https://api.openai.com/v1"/>

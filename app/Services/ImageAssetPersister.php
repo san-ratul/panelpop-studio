@@ -29,8 +29,9 @@ final class ImageAssetPersister
         GenerationJob $job,
         string $provider,
         ?string $model,
+        ?array $safetyRecovery = null,
     ): Asset {
-        return DB::transaction(function () use ($character, $result, $job, $provider, $model): Asset {
+        return DB::transaction(function () use ($character, $result, $job, $provider, $model, $safetyRecovery): Asset {
             $this->deleteExisting($character->referenceAsset, $result);
 
             $asset = Asset::query()->create([
@@ -41,7 +42,7 @@ final class ImageAssetPersister
                 'original_filename' => basename($result->path),
                 'mime' => $result->mime,
                 'size_bytes' => $result->sizeBytes,
-                'meta' => $this->meta($result, $job, $provider, $model),
+                'meta' => $this->meta($result, $job, $provider, $model, $safetyRecovery),
                 'status' => AssetStatus::Ready,
             ]);
 
@@ -57,8 +58,9 @@ final class ImageAssetPersister
         GenerationJob $job,
         string $provider,
         ?string $model,
+        ?array $safetyRecovery = null,
     ): Asset {
-        return DB::transaction(function () use ($scene, $result, $job, $provider, $model): Asset {
+        return DB::transaction(function () use ($scene, $result, $job, $provider, $model, $safetyRecovery): Asset {
             $this->deleteExisting($scene->imageAsset, $result);
 
             $asset = Asset::query()->create([
@@ -70,7 +72,7 @@ final class ImageAssetPersister
                 'original_filename' => basename($result->path),
                 'mime' => $result->mime,
                 'size_bytes' => $result->sizeBytes,
-                'meta' => $this->meta($result, $job, $provider, $model),
+                'meta' => $this->meta($result, $job, $provider, $model, $safetyRecovery),
                 'status' => AssetStatus::Ready,
             ]);
 
@@ -87,11 +89,11 @@ final class ImageAssetPersister
     /**
      * @return array<string, mixed>
      */
-    private function meta(ImageResult $result, GenerationJob $job, string $provider, ?string $model): array
+    private function meta(ImageResult $result, GenerationJob $job, string $provider, ?string $model, ?array $safetyRecovery): array
     {
         $bytes = (string) Storage::disk($result->disk)->get($result->path);
 
-        return [
+        $meta = [
             'provider' => $provider,
             'model' => $model,
             'width' => $result->width,
@@ -100,6 +102,14 @@ final class ImageAssetPersister
             'generation_job_id' => $job->id,
             'generated_at' => now()->toIso8601String(),
         ];
+
+        // Safety Prompt Recovery audit summary (adjusted flag + prompts) so
+        // the UI can show "Prompt adjusted for safety" without loading jobs.
+        if ($safetyRecovery !== null) {
+            $meta['safety_recovery'] = $safetyRecovery;
+        }
+
+        return $meta;
     }
 
     /**

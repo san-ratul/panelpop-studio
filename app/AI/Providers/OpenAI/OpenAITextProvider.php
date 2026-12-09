@@ -9,10 +9,12 @@ use App\AI\Exceptions\ProviderRateLimitException;
 use App\AI\Exceptions\ProviderRequestException;
 use App\AI\Http\ProviderHttpClient;
 use App\AI\Inputs\DialogueVoiceAssignmentBrief;
+use App\AI\Inputs\PromptSafetyRewriteBrief;
 use App\AI\Inputs\ScenePlanConstraints;
 use App\AI\Inputs\StoryBrief;
 use App\AI\Inputs\VideoMetadataBrief;
 use App\AI\Prompts\DialogueVoiceAssignmentPromptBuilder;
+use App\AI\Prompts\PromptSafetyRewritePromptBuilder;
 use App\AI\Prompts\StoryPromptBuilder;
 use App\AI\Prompts\VideoMetadataPromptBuilder;
 use App\AI\ResolvedProvider;
@@ -21,6 +23,7 @@ use App\AI\Results\PlannedDialogueLine;
 use App\AI\Results\PlannedScene;
 use App\AI\Results\PlannedVoiceAssignment;
 use App\AI\Results\ProviderUsage;
+use App\AI\Results\RewrittenPrompt;
 use App\AI\Results\SceneMotionPlan;
 use App\AI\Results\ScenePlan;
 use App\AI\Results\StoryDraft;
@@ -51,12 +54,15 @@ final class OpenAITextProvider implements ConfigurableProvider, TextProvider
 
     private const FORMAT_NAME_VOICE_ASSIGNMENT = 'dialogue_voice_assignment';
 
+    private const FORMAT_NAME_SAFETY_REWRITE = 'image_prompt_safety_rewrite';
+
     private ?ResolvedProvider $resolved = null;
 
     public function __construct(
         private readonly StoryPromptBuilder $prompts,
         private readonly VideoMetadataPromptBuilder $metadataPrompts,
         private readonly DialogueVoiceAssignmentPromptBuilder $assignmentPrompts,
+        private readonly PromptSafetyRewritePromptBuilder $rewritePrompts,
         private readonly ProviderHttpClient $client,
     ) {}
 
@@ -197,7 +203,31 @@ final class OpenAITextProvider implements ConfigurableProvider, TextProvider
             ),
             usage: $this->usageFrom($response),
             costActual: null,
-            meta: $this->meta($response, 'voice_assignment'),
+            meta: $this->meta($response, 'safety_rewrite'),
+        );
+    }
+
+    public function rewriteImagePromptForSafety(PromptSafetyRewriteBrief $brief): RewrittenPrompt
+    {
+        $messages = $this->rewritePrompts->messages($brief);
+
+        $body = $this->requestBody(
+            $messages,
+            OpenAISchemas::promptSafetyRewrite(),
+            self::FORMAT_NAME_SAFETY_REWRITE,
+            $this->option('max_output_tokens_safety_rewrite'),
+        );
+
+        $response = $this->send($body);
+
+        $payload = $this->decodeStructured($this->outputText($response));
+        $rewritten = OpenAIPayloadValidator::promptSafetyRewrite($payload);
+
+        return new RewrittenPrompt(
+            prompt: $rewritten['prompt'],
+            usage: $this->usageFrom($response),
+            costActual: null,
+            meta: $this->meta($response, 'safety_rewrite'),
         );
     }
 

@@ -8,6 +8,7 @@ use App\AI\ProviderCallContext;
 use App\AI\ProviderGateway;
 use App\AI\ProviderManager;
 use App\AI\Results\StoryDraft;
+use App\AI\Support\VideoModelCatalog;
 use App\Enums\GenerationJobStatus;
 use App\Enums\GenerationJobType;
 use App\Enums\ProviderCapability;
@@ -39,7 +40,7 @@ use Throwable;
  */
 final class PlanScenesJob implements ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use Dispatchable, FailsGenerationJob, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries = 1;
 
@@ -113,6 +114,10 @@ final class PlanScenesJob implements ShouldQueue
                     'presentation_mode' => $video->effectivePresentationMode()->value,
                     'visual_style' => $video->effectiveVisualStyle(),
                     'language' => $video->effectiveLanguage(),
+                    // The video model's clip length: scenes planned at this
+                    // length play their animation start-to-end with no
+                    // frozen last-frame hold (zero-hold planning).
+                    'clip_target_seconds' => VideoModelCatalog::maxDurationFor($video->effectiveVideoModel()) ?? 6,
                     'characters' => $project->characters()->get()
                         ->map(static fn ($character): array => [
                             'name' => $character->name,

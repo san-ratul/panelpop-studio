@@ -5,6 +5,7 @@ namespace App\AI\Fakes;
 use App\AI\Exceptions\ProviderAuthException;
 use App\AI\Exceptions\ProviderRateLimitException;
 use App\AI\Exceptions\ProviderRequestException;
+use App\AI\Exceptions\ProviderSafetyRejectionException;
 use App\AI\Exceptions\ProviderTimeoutException;
 use App\Enums\ProviderCapability;
 
@@ -42,6 +43,25 @@ final class FakeProviderScenario
         $this->set(['type' => 'auth'], $capability);
     }
 
+    /**
+     * Every call for the capability fails with a provider safety/policy
+     * rejection (the error shape image providers return for content policy
+     * violations).
+     */
+    public function failSafety(?ProviderCapability $capability = null): void
+    {
+        $this->set(['type' => 'safety'], $capability);
+    }
+
+    /**
+     * The FIRST $times calls for the capability fail with a safety rejection,
+     * then calls succeed — scripts "reject, rewrite, recover" flows.
+     */
+    public function failSafetyTimes(int $times, ?ProviderCapability $capability = null): void
+    {
+        $this->set(['type' => 'safety_times', 'remaining' => max(0, $times)], $capability);
+    }
+
     public function failRateLimit(?int $retryAfterSeconds = null, ?ProviderCapability $capability = null): void
     {
         $this->set(['type' => 'rate_limit', 'retry_after_seconds' => $retryAfterSeconds], $capability);
@@ -72,8 +92,25 @@ final class FakeProviderScenario
     {
         $behavior = $this->behaviorFor($capability);
 
+        if ($behavior['type'] === 'safety_times') {
+            if ($behavior['remaining'] > 0) {
+                $this->behaviors[$capability->value]['remaining'] = $behavior['remaining'] - 1;
+
+                throw new ProviderSafetyRejectionException(
+                    'Your request was rejected by the safety system because it appeared to violate the content policy (simulated).',
+                    400,
+                );
+            }
+
+            return;
+        }
+
         match ($behavior['type']) {
             'auth' => throw new ProviderAuthException('The fake provider rejected the API credential (HTTP 401).', 401),
+            'safety' => throw new ProviderSafetyRejectionException(
+                'Your request was rejected by the safety system because it appeared to violate the content policy (simulated).',
+                400,
+            ),
             'rate_limit' => throw new ProviderRateLimitException(
                 'The fake provider rate limited the request (HTTP 429).',
                 $behavior['retry_after_seconds'],

@@ -14,6 +14,7 @@ use App\AI\Inputs\SceneAnimationBrief;
 use App\AI\ResolvedProvider;
 use App\AI\Results\AnimatedScene;
 use App\AI\Support\SecretRedactor;
+use App\AI\Support\VideoClipDuration;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Storage;
@@ -211,7 +212,7 @@ final class ReplicateVideoProvider implements ConfigurableProvider, VideoProvide
     private function buildInput(string $model, array $meta, SceneAnimationBrief $brief): array
     {
         $imageKey = is_string($meta['image_input'] ?? null) ? $meta['image_input'] : 'image';
-        $resolution = is_string($meta['resolution'] ?? null) ? $meta['resolution'] : null;
+        $resolution = $this->resolveResolution($model, $meta, $brief->resolution);
 
         $input = [
             'prompt' => $this->motionPrompt($brief, ($meta['audio'] ?? false) === true && (($meta['lip_sync'] ?? null) === 'prompt_dialogue')),
@@ -347,26 +348,47 @@ final class ReplicateVideoProvider implements ConfigurableProvider, VideoProvide
      */
     private function resolveDuration(int $wantedSeconds, array $meta): int
     {
-        $supported = array_values(array_filter(
-            is_array($meta['durations'] ?? null) ? $meta['durations'] : [5],
-            is_int(...),
-        ));
+        return VideoClipDuration::resolve($wantedSeconds, $meta['durations'] ?? null, [5]);
+    }
 
-        if ($supported === []) {
-            $supported = [5];
+    /**
+     * Clip resolution sent to the model: the requested tier when the model
+     * lists it, else the model's verified default — never a tier outside the
+     * catalog (the product quality floor lives there). Models without a tier
+     * map keep their single catalog resolution (or none, e.g. kling).
+     *
+     * @param  array<string, mixed>  $meta
+     */
+    private function resolveResolution(string $model, array $meta, ?string $requested): ?string
+    {
+        $tiers = is_array($meta['resolutions'] ?? null)
+            ? array_filter($meta['resolutions'], is_numeric(...))
+            : [];
+
+        if ($tiers === []) {
+            return is_string($meta['resolution'] ?? null) ? $meta['resolution'] : null;
         }
 
-        sort($supported);
-
-        // Nearest supported length ≥ the scene duration (shortfalls are
-        // covered by holding the last frame in the render), else the longest.
-        foreach ($supported as $duration) {
-            if ($duration >= $wantedSeconds) {
-                return $duration;
-            }
+        if ($requested !== null && array_key_exists($requested, $tiers)) {
+            return $requested;
         }
 
-        return (int) end($supported);
+        if ($requested !== null) {
+            throw new ProviderConfigurationException(sprintf(
+                'The video resolution "%s" is not offered by the Replicate model "%s". Available tiers: %s.',
+                $requested,
+                $model,
+                implode(', ', array_keys($tiers)),
+            ));
+        }
+
+        $default = $meta['default_resolution'] ?? $meta['resolution'] ?? null;
+
+        if (is_string($default) && array_key_exists($default, $tiers)) {
+            return $default;
+        }
+
+        return (string) array_key_first($tiers);
     }
 
     /**

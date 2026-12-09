@@ -183,7 +183,9 @@ final class ElevenLabsTtsProvider implements ConfigurableProvider, TtsProvider
     public function listVoices(): array
     {
         try {
-            $response = $this->pendingRequest()->get('v1/voices');
+            // page_size caps at 100 (documented) — one request returns the
+            // account's own voices (premade + cloned), NOT the shared library.
+            $response = $this->pendingRequest()->get('v1/voices', ['page_size' => 100]);
         } catch (ConnectionException $exception) {
             throw ElevenLabsHttpError::fromTransport($exception, 'voice catalog');
         }
@@ -200,6 +202,50 @@ final class ElevenLabsTtsProvider implements ConfigurableProvider, TtsProvider
         }
 
         return array_values(array_filter($voices, is_array(...)));
+    }
+
+    /**
+     * Fetch ONE page of the provider's shared voice library (documented
+     * GET /v1/shared-voices): the full public catalog (tens of thousands of
+     * voices) that account voices alone do not include. Pagination is
+     * numeric-page based (verified live 2026-11-02: page_size ≤ 100, sort
+     * created_date is deterministic, has_more=false past the end, voices
+     * from adjacent pages never overlap). Response shape:
+     * {voices: [...], has_more: bool, total_count: ?int}.
+     *
+     * @return array{voices: list<array<string, mixed>>, has_more: bool, total: ?int}
+     */
+    public function listSharedVoicesPage(int $page, int $pageSize = 100): array
+    {
+        $page = max(1, $page);
+        $pageSize = min(100, max(1, $pageSize));
+
+        try {
+            $response = $this->pendingRequest()->get('v1/shared-voices', [
+                'page_size' => $pageSize,
+                'page' => $page,
+                'sort' => 'created_date',
+            ]);
+        } catch (ConnectionException $exception) {
+            throw ElevenLabsHttpError::fromTransport($exception, 'shared voice library');
+        }
+
+        if (! $response->successful()) {
+            throw ElevenLabsHttpError::from($response, 'shared voice library');
+        }
+
+        $payload = $response->json();
+        $voices = $payload['voices'] ?? null;
+
+        if (! is_array($voices)) {
+            throw new ProviderRequestException('The ElevenLabs shared voice library response did not contain a "voices" list.');
+        }
+
+        return [
+            'voices' => array_values(array_filter($voices, is_array(...))),
+            'has_more' => (bool) ($payload['has_more'] ?? false),
+            'total' => is_int($payload['total_count'] ?? null) ? $payload['total_count'] : null,
+        ];
     }
 
     // ------------------------------------------------------------------

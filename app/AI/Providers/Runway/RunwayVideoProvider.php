@@ -14,6 +14,7 @@ use App\AI\Inputs\SceneAnimationBrief;
 use App\AI\ResolvedProvider;
 use App\AI\Results\AnimatedScene;
 use App\AI\Support\SecretRedactor;
+use App\AI\Support\VideoClipDuration;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Storage;
@@ -302,26 +303,7 @@ final class RunwayVideoProvider implements ConfigurableProvider, VideoProvider
      */
     private function resolveDuration(int $wantedSeconds, array $meta): int
     {
-        $supported = array_values(array_filter(
-            is_array($meta['durations'] ?? null) ? $meta['durations'] : [5, 10],
-            is_int(...),
-        ));
-
-        if ($supported === []) {
-            $supported = [5];
-        }
-
-        sort($supported);
-
-        // Nearest supported length ≥ the scene duration (shortfalls are
-        // covered by holding the last frame in the render), else the longest.
-        foreach ($supported as $duration) {
-            if ($duration >= $wantedSeconds) {
-                return $duration;
-            }
-        }
-
-        return (int) end($supported);
+        return VideoClipDuration::resolve($wantedSeconds, $meta['durations'] ?? null, [5, 10]);
     }
 
     /**

@@ -3,8 +3,10 @@ import { createApp, h } from 'vue';
 import { createRouteResolver } from './route.js';
 import '../css/app.css';
 
+const appName = import.meta.env.VITE_APP_NAME || 'Shorts Studio';
+
 createInertiaApp({
-    title: (title) => `${title} — ${import.meta.env.VITE_APP_NAME ?? 'Cartoon Shorts Studio'}`,
+    title: (title) => (title ? `${appName} — ${title}` : appName),
     resolve: (name) => {
         const pages = import.meta.glob('./Pages/**/*.vue');
         return pages[`./Pages/${name}.vue`]();

@@ -3,6 +3,9 @@ import { usePage, useForm, router } from '@inertiajs/vue3';
 import { computed, ref } from 'vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import BaseButton from '@/Components/Form/BaseButton.vue';
+import CheckboxInput from '@/Components/Form/CheckboxInput.vue';
+import SelectInput from '@/Components/Form/SelectInput.vue';
+import TextInput from '@/Components/Form/TextInput.vue';
 import { createRouteResolver } from '@/route.js';
 
 const props = defineProps({
@@ -139,114 +142,93 @@ function marginLabel(bps) {
             </div>
 
             <form class="grid gap-3 md:grid-cols-3" @submit.prevent="submit">
-                <div>
-                    <label class="mb-1 block text-sm font-medium text-gray-700" for="pricing-provider">Provider</label>
-                    <input
-                        id="pricing-provider"
-                        v-model="form.provider"
-                        type="text"
-                        placeholder="replicate"
-                        class="block w-full rounded-lg border-gray-300 text-sm shadow-sm"
-                    />
-                </div>
-                <div class="md:col-span-2">
-                    <label class="mb-1 block text-sm font-medium text-gray-700" for="pricing-model">Model</label>
-                    <input
-                        id="pricing-model"
-                        v-model="form.model"
-                        type="text"
-                        list="catalog-models"
-                        placeholder="wan-video/wan-2.5-i2v-fast"
-                        class="block w-full rounded-lg border-gray-300 text-sm shadow-sm"
-                    />
-                    <datalist id="catalog-models">
-                        <option v-for="option in catalogOptions" :key="option.model + option.provider" :value="option.model">
-                            {{ option.label }}
-                        </option>
-                    </datalist>
-                </div>
-                <div>
-                    <label class="mb-1 block text-sm font-medium text-gray-700" for="pricing-capability">Capability</label>
-                    <select id="pricing-capability" v-model="form.capability" class="block w-full rounded-lg border-gray-300 text-sm shadow-sm">
-                        <option v-for="capability in capabilities" :key="capability" :value="capability">{{ capability }}</option>
-                    </select>
-                </div>
-                <div>
-                    <label class="mb-1 block text-sm font-medium text-gray-700" for="pricing-unit">Pricing unit</label>
-                    <select id="pricing-unit" v-model="form.pricing_unit" class="block w-full rounded-lg border-gray-300 text-sm shadow-sm">
-                        <option v-for="unit in pricingUnits" :key="unit" :value="unit">{{ unit }}</option>
-                    </select>
-                </div>
-                <div>
-                    <label class="mb-1 block text-sm font-medium text-gray-700" for="pricing-cost">Provider cost per unit (USD)</label>
-                    <input
-                        id="pricing-cost"
-                        v-model="form.provider_cost_per_unit"
-                        type="number"
-                        step="0.000001"
-                        min="0.000001"
-                        class="block w-full rounded-lg border-gray-300 text-sm shadow-sm"
-                    />
-                </div>
-                <div>
-                    <label class="mb-1 block text-sm font-medium text-gray-700" for="pricing-margin">Margin override (bps, blank = global)</label>
-                    <input
-                        id="pricing-margin"
-                        v-model="form.margin_override_bps"
-                        type="number"
-                        min="0"
-                        max="9500"
-                        placeholder="4000 = 40%"
-                        class="block w-full rounded-lg border-gray-300 text-sm shadow-sm"
-                    />
-                </div>
-                <div>
-                    <label class="mb-1 block text-sm font-medium text-gray-700" for="pricing-min">Min charge override (credits, blank = global)</label>
-                    <input
-                        id="pricing-min"
-                        v-model="form.minimum_charge_credits_override"
-                        type="number"
-                        min="0"
-                        class="block w-full rounded-lg border-gray-300 text-sm shadow-sm"
-                    />
-                </div>
-                <div>
-                    <label class="mb-1 block text-sm font-medium text-gray-700" for="pricing-source">Source URL (evidence)</label>
-                    <input
-                        id="pricing-source"
-                        v-model="form.source_url"
-                        type="url"
-                        placeholder="https://replicate.com/…"
-                        class="block w-full rounded-lg border-gray-300 text-sm shadow-sm"
-                    />
-                </div>
-                <div>
-                    <label class="mb-1 block text-sm font-medium text-gray-700" for="pricing-verified">Verified on</label>
-                    <input
-                        id="pricing-verified"
-                        v-model="form.verified_at"
-                        type="date"
-                        class="block w-full rounded-lg border-gray-300 text-sm shadow-sm"
-                    />
-                </div>
+                <TextInput
+                    id="pricing-provider"
+                    v-model="form.provider"
+                    type="text"
+                    label="Provider"
+                    placeholder="replicate"
+                />
+                <TextInput
+                    id="pricing-model"
+                    v-model="form.model"
+                    type="text"
+                    label="Model"
+                    list="catalog-models"
+                    placeholder="wan-video/wan-2.5-i2v-fast"
+                    class="md:col-span-2"
+                />
+                <datalist id="catalog-models">
+                    <option v-for="option in catalogOptions" :key="option.model + option.provider" :value="option.model">
+                        {{ option.label }}
+                    </option>
+                </datalist>
+                <SelectInput
+                    id="pricing-capability"
+                    v-model="form.capability"
+                    label="Capability"
+                >
+                    <option v-for="capability in capabilities" :key="capability" :value="capability">{{ capability }}</option>
+                </SelectInput>
+                <SelectInput
+                    id="pricing-unit"
+                    v-model="form.pricing_unit"
+                    label="Pricing unit"
+                >
+                    <option v-for="unit in pricingUnits" :key="unit" :value="unit">{{ unit }}</option>
+                </SelectInput>
+                <TextInput
+                    id="pricing-cost"
+                    v-model="form.provider_cost_per_unit"
+                    type="number"
+                    label="Provider cost per unit (USD)"
+                    step="0.000001"
+                    min="0.000001"
+                />
+                <TextInput
+                    id="pricing-margin"
+                    v-model="form.margin_override_bps"
+                    type="number"
+                    label="Margin override (bps, blank = global)"
+                    min="0"
+                    max="9500"
+                    placeholder="4000 = 40%"
+                />
+                <TextInput
+                    id="pricing-min"
+                    v-model="form.minimum_charge_credits_override"
+                    type="number"
+                    label="Min charge override (credits, blank = global)"
+                    min="0"
+                />
+                <TextInput
+                    id="pricing-source"
+                    v-model="form.source_url"
+                    type="url"
+                    label="Source URL (evidence)"
+                    placeholder="https://replicate.com/…"
+                />
+                <TextInput
+                    id="pricing-verified"
+                    v-model="form.verified_at"
+                    type="date"
+                    label="Verified on"
+                />
                 <div class="flex items-center gap-2 pt-5">
-                    <input
+                    <CheckboxInput
                         id="pricing-enabled"
                         v-model="form.enabled"
-                        type="checkbox"
-                        class="h-4 w-4 rounded border-gray-300 text-indigo-600"
+                        label="Enabled"
                     />
-                    <label for="pricing-enabled" class="text-sm font-medium text-gray-700">Enabled</label>
                 </div>
                 <div class="md:col-span-3">
-                    <button
+                    <BaseButton
                         type="submit"
-                        class="inline-flex items-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                         :disabled="form.processing"
                         data-testid="save-pricing"
                     >
                         {{ form.processing ? 'Saving…' : (editing ? 'Update pricing row' : 'Add pricing row') }}
-                    </button>
+                    </BaseButton>
                 </div>
             </form>
         </div>

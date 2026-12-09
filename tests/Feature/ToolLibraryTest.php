@@ -63,6 +63,44 @@ class ToolLibraryTest extends TestCase
             ->assertInertia(fn ($page) => $page->where('toolPreset', null));
     }
 
+    public function test_ai_story_series_is_listed_in_the_tool_library(): void
+    {
+        $this->actingAs($this->user)->get('/tools')
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('tools', fn ($tools): bool => collect($tools)->contains(
+                    fn (array $tool): bool => $tool['slug'] === 'ai-story-series'
+                        && $tool['label'] === 'AI Story Series'
+                        && $tool['category'] === 'story'
+                )));
+    }
+
+    public function test_project_create_applies_the_ai_story_series_preset(): void
+    {
+        $this->actingAs($this->user)->get('/projects/create?tool=ai-story-series')
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->component('Projects/Create')
+                ->where('toolPreset.slug', 'ai-story-series')
+                ->where('toolPreset.label', 'AI Story Series')
+                ->where('toolPreset.visual_style', 'animated_2d_cartoon')
+                ->where('toolPreset.presentation_mode', 'narrator')
+                ->where('toolPreset.story_series', true)
+                ->where('visualStyles', fn ($styles): bool => collect($styles)->pluck('value')->all()
+                    === collect(config('catalog.visual_styles'))->pluck('value')->all()));
+    }
+
+    public function test_project_create_filters_visual_styles_to_the_tool_allow_list(): void
+    {
+        config()->set('tools.tools.kids-storytime.allowed_visual_styles', ['storybook', 'watercolor']);
+
+        $this->actingAs($this->user)->get('/projects/create?tool=kids-storytime')
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page
+                ->where('visualStyles', fn ($styles): bool => collect($styles)->pluck('value')->all()
+                    === ['storybook', 'watercolor']));
+    }
+
     public function test_every_registered_tool_preset_targets_real_pipeline_settings(): void
     {
         $styles = collect(config('catalog.visual_styles'))->pluck('value')->all();
@@ -73,6 +111,10 @@ class ToolLibraryTest extends TestCase
             $this->assertArrayHasKey('presentation_mode', $tool, "{$slug} must preset a presentation mode");
             $this->assertContains($tool['visual_style'], $styles, "{$slug} visual style must exist in config/catalog.php");
             $this->assertContains($tool['presentation_mode'], $modes, "{$slug} presentation mode must be a real mode");
+
+            foreach ($tool['allowed_visual_styles'] ?? [] as $allowedStyle) {
+                $this->assertContains($allowedStyle, $styles, "{$slug} allowed visual style must exist in config/catalog.php");
+            }
         }
     }
 }

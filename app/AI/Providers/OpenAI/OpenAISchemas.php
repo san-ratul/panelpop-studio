@@ -103,6 +103,24 @@ final class OpenAISchemas
     /**
      * @return array<string, mixed>
      */
+    public static function promptSafetyRewrite(): array
+    {
+        return [
+            'type' => 'object',
+            'properties' => [
+                'prompt' => [
+                    'type' => 'string',
+                    'description' => 'The rewritten, genuinely safer image prompt. Same narrative purpose, setting, mood, composition, lighting and character roles; no protected character names or recognizable protected designs; no new characters, objects or story events; no safety-rule bypass attempts. Plain text only.',
+                ],
+            ],
+            'required' => ['prompt'],
+            'additionalProperties' => false,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
     public static function scenePlan(): array
     {
         return [

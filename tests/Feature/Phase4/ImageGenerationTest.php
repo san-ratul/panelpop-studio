@@ -5,7 +5,6 @@ namespace Tests\Feature\Phase4;
 use App\AI\Exceptions\ProviderAuthException;
 use App\AI\Exceptions\ProviderConfigurationException;
 use App\AI\Fakes\FakeProviderScenario;
-use App\AI\ProviderGateway;
 use App\AI\ProviderManager;
 use App\Enums\AssetStatus;
 use App\Enums\AssetType;
@@ -25,6 +24,7 @@ use App\Models\Scene;
 use App\Models\User;
 use App\Models\Video;
 use App\Services\ImageAssetPersister;
+use App\Services\SafetyPromptRecovery;
 use App\Services\SceneImageDispatcher;
 use Database\Factories\ProviderSettingsFactory;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -218,8 +218,9 @@ class ImageGenerationTest extends TestCase
         try {
             (new GenerateSceneImageJob($this->project->id, $job->id, $scene->id))->handle(
                 app(ProviderManager::class),
-                app(ProviderGateway::class),
+                app(SafetyPromptRecovery::class),
                 app(ImageAssetPersister::class),
+                app(SceneImageDispatcher::class),
             );
 
             $this->fail('Expected the simulated persistence failure to bubble up.');
@@ -281,7 +282,7 @@ class ImageGenerationTest extends TestCase
         // Run the reference job: its completion must fan out the scene job.
         (new GenerateCharacterReferenceJob($this->project->id, $referenceJob->id, $character->id))->handle(
             app(ProviderManager::class),
-            app(ProviderGateway::class),
+            app(SafetyPromptRecovery::class),
             app(ImageAssetPersister::class),
             app(SceneImageDispatcher::class),
         );
@@ -413,8 +414,9 @@ class ImageGenerationTest extends TestCase
         try {
             (new GenerateSceneImageJob($this->project->id, $job1->id, $scene1->id))->handle(
                 app(ProviderManager::class),
-                app(ProviderGateway::class),
+                app(SafetyPromptRecovery::class),
                 app(ImageAssetPersister::class),
+                app(SceneImageDispatcher::class),
             );
 
             $this->fail('Expected the job to rethrow the provider exception.');
@@ -444,8 +446,9 @@ class ImageGenerationTest extends TestCase
 
         (new GenerateSceneImageJob($this->project->id, $job2->id, $scene2->id))->handle(
             app(ProviderManager::class),
-            app(ProviderGateway::class),
+            app(SafetyPromptRecovery::class),
             app(ImageAssetPersister::class),
+            app(SceneImageDispatcher::class),
         );
 
         $scene2->refresh();
@@ -494,8 +497,9 @@ class ImageGenerationTest extends TestCase
 
         (new GenerateSceneImageJob($this->project->id, $ledgerJob->id, $scene->id))->handle(
             app(ProviderManager::class),
-            app(ProviderGateway::class),
+            app(SafetyPromptRecovery::class),
             app(ImageAssetPersister::class),
+            app(SceneImageDispatcher::class),
         );
 
         $ledgerJob->refresh();

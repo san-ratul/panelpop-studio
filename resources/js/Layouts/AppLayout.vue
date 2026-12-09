@@ -1,5 +1,5 @@
 <script setup>
-import { Link, usePage } from '@inertiajs/vue3';
+import { Head, Link, usePage } from '@inertiajs/vue3';
 import { computed, ref, watch } from 'vue';
 import { createRouteResolver } from '@/route.js';
 import FlashBanner from '@/Components/FlashBanner.vue';
@@ -22,6 +22,12 @@ const props = defineProps({
     // storyboard, audio, render); the pipeline sections target this video.
     video: {
         type: Object,
+        default: null,
+    },
+    // Browser tab title for the current page; derived from the active
+    // sidebar link (or the page component name) when not provided.
+    title: {
+        type: String,
         default: null,
     },
 });
@@ -88,6 +94,28 @@ const adminLinks = computed(() => (isAdmin.value ? [
     { label: 'Pricing simulation', href: route('admin.pricing.simulation'), icon: 'simulation', components: ['Admin/PricingSimulation'] },
 ] : []));
 
+// Browser tab title: explicit `title` prop first, then the label of the
+// sidebar link matching the active page component, then the component
+// name itself (e.g. "Projects/Create" → "Create").
+const pageTitle = computed(() => {
+    if (props.title) {
+        return props.title;
+    }
+
+    const links = [...productLinks.value, ...settingsLinks.value, ...adminLinks.value];
+    const match = links.find((link) => link.components.includes(page.component));
+
+    return match?.label ?? prettifyComponentName(page.component);
+});
+
+function prettifyComponentName(component) {
+    const segment = component.split('/').pop() ?? component;
+
+    return segment
+        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .replace(/^./, (char) => char.toUpperCase());
+}
+
 const initials = computed(() => {
     const name = currentUser.value?.name ?? '';
 
@@ -125,6 +153,8 @@ function linkClass(link) {
 
 <template>
     <div class="min-h-screen bg-gray-50">
+        <Head :title="pageTitle" />
+
         <!-- Mobile top bar -->
         <header class="border-b border-gray-200 bg-white lg:hidden">
             <div class="flex h-16 items-center justify-between gap-4 px-4">

@@ -6,9 +6,7 @@ use App\AI\Exceptions\ProviderException;
 use App\AI\Inputs\CharacterBrief;
 use App\AI\Inputs\SceneBrief;
 use App\AI\ProviderCallContext;
-use App\AI\ProviderGateway;
 use App\AI\ProviderManager;
-use App\AI\Results\ImageResult;
 use App\Enums\GenerationJobStatus;
 use App\Enums\GenerationJobType;
 use App\Enums\ProviderCapability;
@@ -19,6 +17,9 @@ use App\Models\Project;
 use App\Models\Scene;
 use App\Models\Video;
 use App\Services\ImageAssetPersister;
+use App\Services\SafetyPromptRecovery;
+use App\Services\SafetyRecoveryOutcome;
+use App\Services\SceneImageDispatcher;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -32,11 +33,13 @@ use Throwable;
  * Generates one scene image via the configured image provider (using the
  * characters' reference images where available) and persists it as the
  * scene's image asset. Queue job never retries ($tries = 1); provider-level
- * retries live in the gateway. Failures mark ONLY their own scene.
+ * retries live in the gateway, and safety rejections recover through
+ * SafetyPromptRecovery (automatic prompt rewrite + bounded retry). Failures
+ * mark ONLY their own scene.
  */
 final class GenerateSceneImageJob implements ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use Dispatchable, FailsGenerationJob, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries = 1;
 
@@ -47,6 +50,7 @@ final class GenerateSceneImageJob implements ShouldQueue
         public readonly int $generationJobId,
         public readonly int $sceneId,
         public readonly bool $force = false,
+        public readonly ?string $promptOverride = null,
     ) {}
 
     /**
@@ -59,8 +63,12 @@ final class GenerateSceneImageJob implements ShouldQueue
         ];
     }
 
-    public function handle(ProviderManager $manager, ProviderGateway $gateway, ImageAssetPersister $persister): void
-    {
+    public function handle(
+        ProviderManager $manager,
+        SafetyPromptRecovery $recovery,
+        ImageAssetPersister $persister,
+        SceneImageDispatcher $sceneDispatcher,
+    ): void {
         $job = GenerationJob::query()->find($this->generationJobId);
         $project = Project::query()->find($this->projectId);
         $scene = Scene::query()->find($this->sceneId);
@@ -96,32 +104,23 @@ final class GenerateSceneImageJob implements ShouldQueue
             return;
         }
 
-        $this->run($manager, $gateway, $persister, $job, $project, $video, $scene);
+        $this->run($manager, $recovery, $persister, $sceneDispatcher, $job, $project, $video, $scene);
     }
 
     private function run(
         ProviderManager $manager,
-        ProviderGateway $gateway,
+        SafetyPromptRecovery $recovery,
         ImageAssetPersister $persister,
+        SceneImageDispatcher $sceneDispatcher,
         GenerationJob $job,
         Project $project,
         Video $video,
         Scene $scene,
     ): void {
-        $characters = $project->characters()->orderBy('name')->get();
-        $dialogueCharacterIds = $scene->dialogueLines()->pluck('character_id')->filter()->all();
-        $haystack = mb_strtolower($scene->image_prompt.' '.$scene->background_description);
-
-        $required = $characters
-            ->filter(function ($character) use ($dialogueCharacterIds, $haystack): bool {
-                if (in_array($character->id, $dialogueCharacterIds, true)) {
-                    return true;
-                }
-
-                return $character->name !== '' && str_contains($haystack, mb_strtolower($character->name));
-            })
-            ->take(4)
-            ->values();
+        // The dispatcher owns required-character matching (full names AND
+        // short forms like "Hagrid") so a queued scene and its job always
+        // agree on which reference images must be attached.
+        $required = $sceneDispatcher->requiredCharacters($project, $scene);
 
         $missing = $required->filter(fn ($character): bool => $character->reference_asset_id === null);
 
@@ -175,28 +174,49 @@ final class GenerateSceneImageJob implements ShouldQueue
                 style: $video->effectiveVisualStyle(),
             );
 
-            $result = $gateway->call(
+            $outcome = $recovery->sceneImage(
+                $project,
+                $job,
                 $resolved,
-                [
-                    'kind' => 'scene_image',
-                    'prompt_chars' => mb_strlen($sceneBrief->imagePrompt.' '.$sceneBrief->backgroundDescription),
-                    'reference_count' => count($briefs),
-                ],
-                fn (): ImageResult => $resolved->imageAdapter()->generateSceneImage($sceneBrief, $briefs),
                 new ProviderCallContext($project->id, $job->id, $project->user_id, ProviderOperation::SceneImage, $video->id),
+                $sceneBrief,
+                $briefs,
+                $this->promptOverride,
             );
 
-            $asset = $persister->persistSceneImage($scene, $result, $job, $resolved->provider, $resolved->model);
+            if (! $outcome->succeeded) {
+                // Safety recovery exhausted (or the rewrite failed): the
+                // failure is fully recorded (history + actionable message)
+                // and NOT rethrown — it is a recorded outcome, not a crash.
+                $this->failRecovered($job, $outcome, $scene);
+
+                return;
+            }
+
+            $asset = $persister->persistSceneImage(
+                $scene,
+                $outcome->result,
+                $job,
+                $resolved->provider,
+                $resolved->model,
+                $outcome->adjusted() ? $outcome->meta() : null,
+            );
+
+            $result = [
+                'scene_id' => $scene->id,
+                'scene_number' => $scene->number,
+                'asset_id' => $asset->id,
+            ];
+
+            if ($outcome->adjusted()) {
+                $result['safety_recovery'] = $outcome->meta();
+            }
 
             $job->update([
                 'status' => GenerationJobStatus::Succeeded,
                 'progress' => 100,
                 'finished_at' => now(),
-                'result' => [
-                    'scene_id' => $scene->id,
-                    'scene_number' => $scene->number,
-                    'asset_id' => $asset->id,
-                ],
+                'result' => $result,
                 'error_message' => null,
                 'error_class' => null,
             ]);
@@ -205,6 +225,39 @@ final class GenerateSceneImageJob implements ShouldQueue
 
             throw $exception;
         }
+    }
+
+    private function failRecovered(GenerationJob $job, SafetyRecoveryOutcome $outcome, ?Scene $scene): void
+    {
+        $last = $outcome->history === [] ? null : $outcome->history[array_key_last($outcome->history)];
+
+        $message = ($last !== null && ($last['type'] ?? null) === 'rewrite_failed')
+            ? sprintf(
+                'The image prompt was rejected by the safety system and the automatic prompt adjustment failed: %s',
+                (string) $outcome->error?->getMessage(),
+            )
+            : sprintf(
+                'The image prompt was rejected by the provider\'s safety system after %d automatic prompt adjustment(s). Edit the image prompt and try again.',
+                $outcome->rewrites,
+            );
+
+        DB::transaction(function () use ($job, $outcome, $message, $scene): void {
+            $job->update([
+                'status' => GenerationJobStatus::Failed,
+                'finished_at' => now(),
+                'error_class' => mb_substr($outcome->error !== null ? $outcome->error::class : self::class, 0, 120),
+                'error_message' => mb_substr($message, 0, 2000),
+                'result' => ['safety_recovery' => $outcome->meta()],
+                'attempts' => max($job->attempts, DB::table('provider_calls')->where('generation_job_id', $job->id)->count()),
+            ]);
+
+            if ($scene !== null) {
+                $scene->update([
+                    'status' => SceneStatus::Failed,
+                    'error_message' => mb_substr($message, 0, 2000),
+                ]);
+            }
+        });
     }
 
     private function failJob(GenerationJob $job, Throwable $exception, ?Scene $scene): void

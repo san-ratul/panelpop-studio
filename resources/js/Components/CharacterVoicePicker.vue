@@ -3,18 +3,28 @@ import { usePage } from '@inertiajs/vue3';
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue';
 import BaseButton from '@/Components/Form/BaseButton.vue';
 import FieldError from '@/Components/Form/FieldError.vue';
+import ModalDialog from '@/Components/ModalDialog.vue';
 import SelectInput from '@/Components/Form/SelectInput.vue';
+import VoicePickerGrid from '@/Components/VoicePickerGrid.vue';
 import { createRouteResolver } from '@/route.js';
 
 /**
  * Voice selection + voice style preset selection + voice preview.
  *
- * - Full mode (default): renders the voice/style selects and the preview
- *   button; the parent owns the submission payload (v-model:voice,
- *   v-model:style).
+ * - Full mode (default): renders a "Choose voice" entry point that opens the
+ *   voice catalog inside a modal (or the compact voice/style selects for
+ *   non-catalog providers) plus the preview button; the parent owns the
+ *   submission payload (v-model:voice, v-model:style).
  * - Preview-only mode (`preview-only`): renders just the preview control,
  *   used on character cards to preview the SAVED voice + style (pass the
  *   saved values via the voice/style models).
+ *
+ * Voice catalog modes (full mode):
+ * - `catalog-provider` = "elevenlabs": the compact synced-catalog card grid
+ *   (search/filter/preview across the full provider library) shown inside a
+ *   modal instead of inline.
+ * - anything else: the provider's static voice groups as selects
+ *   (OpenAI built-ins / Replicate MiniMax system voices).
  *
  * Character-level style instructions and speed are intentionally NOT part of
  * this component anymore: saving always derives instructions from the
@@ -35,11 +45,21 @@ const props = defineProps({
     },
     defaultVoice: {
         type: String,
-        default: 'alloy',
+        default: '',
     },
     previewOnly: {
         type: Boolean,
         default: false,
+    },
+    /** Configured TTS provider — decides the voice selection UI. */
+    catalogProvider: {
+        type: String,
+        default: '',
+    },
+    /** Resolved label for the SAVED voice (card summaries + unknown ids). */
+    initialVoiceLabel: {
+        type: String,
+        default: '',
     },
 });
 
@@ -61,6 +81,27 @@ const uid = useId();
 
 const GENERIC_PREVIEW_ERROR = 'Voice preview failed — please try again.';
 
+const usesCatalog = computed(() => props.catalogProvider === 'elevenlabs');
+
+const selectedVoiceLabel = ref(props.initialVoiceLabel);
+
+// Catalog grid lives inside a modal; opened via the "Choose voice" button,
+// closed on backdrop/Escape/close button or after picking a voice.
+const pickerOpen = ref(false);
+
+function handleVoiceSelected(item) {
+    selectedVoiceLabel.value = item.name;
+    pickerOpen.value = false;
+}
+
+watch(voice, () => {
+    // The grid's select event refreshes the label; a change coming from
+    // elsewhere (reset) clears it back to the raw saved state.
+    if (voice.value === '') {
+        selectedVoiceLabel.value = '';
+    }
+});
+
 const previewState = ref('idle');
 const previewError = ref('');
 const audioPlayer = ref(null);
@@ -73,7 +114,7 @@ const previewButtonLabel = computed(() => {
         return 'Generating preview…';
     }
 
-    return previewState.value === 'playing' ? 'Stop preview' : 'Preview voice';
+    return previewState.value === 'playing' ? 'Stop preview' : 'Preview selected voice';
 });
 
 function readCsrfToken() {
@@ -163,7 +204,7 @@ async function startPreview() {
             signal: controller.signal,
         });
 
-        if (!response.ok) {
+        if (! response.ok) {
             if (abortController === controller) {
                 previewError.value = await extractPreviewError(response);
                 previewState.value = 'idle';
@@ -199,7 +240,7 @@ async function startPreview() {
 }
 
 // A changed voice or style invalidates the current/running preview.
-watch([voice, style], () => {
+watch([style], () => {
     if (abortController !== null) {
         abortController.abort();
         abortController = null;
@@ -222,7 +263,72 @@ onBeforeUnmount(() => {
 <template>
     <div>
         <div
-            v-if="!previewOnly"
+            v-if="!previewOnly && usesCatalog"
+            class="space-y-3"
+        >
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <BaseButton
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-haspopup="dialog"
+                    :aria-expanded="pickerOpen ? 'true' : 'false'"
+                    data-testid="voice-picker-open"
+                    @click="pickerOpen = true"
+                >
+                    {{ voice === '' ? 'Choose a voice' : 'Change voice' }}
+                </BaseButton>
+                <p
+                    v-if="voice !== ''"
+                    class="text-xs text-gray-500"
+                    data-testid="selected-voice-summary"
+                >
+                    Selected voice:
+                    <span class="font-semibold text-gray-700">{{ selectedVoiceLabel !== '' ? selectedVoiceLabel : voice }}</span>
+                </p>
+                <p
+                    v-else
+                    class="text-xs text-gray-500"
+                >
+                    No voice selected — the provider default ({{ defaultVoice }}) is used.
+                </p>
+            </div>
+            <ModalDialog
+                v-if="pickerOpen"
+                title="Choose a voice"
+                max-width="max-w-5xl"
+                @close="pickerOpen = false"
+            >
+                <VoicePickerGrid
+                    v-model="voice"
+                    @select="handleVoiceSelected"
+                />
+            </ModalDialog>
+            <SelectInput
+                :id="`${uid}-style`"
+                v-model="style"
+                label="Voice style"
+                :description="catalogProvider === 'elevenlabs'
+                    ? 'Delivery presets are recorded on the character; the ElevenLabs voice itself carries the performance — preview to confirm.'
+                    : ''"
+            >
+                <option
+                    v-for="preset in stylePresets"
+                    :key="preset.value"
+                    :value="preset.value"
+                >
+                    {{ preset.label }}
+                </option>
+                <option
+                    v-if="style === 'custom'"
+                    value="custom"
+                >
+                    Custom (saved instructions kept)
+                </option>
+            </SelectInput>
+        </div>
+        <div
+            v-if="!previewOnly && !usesCatalog"
             class="grid gap-3 sm:grid-cols-2"
         >
             <SelectInput

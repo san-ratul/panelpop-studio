@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\AI\Exceptions\ProviderConfigurationException;
 use App\AI\Exceptions\ProviderException;
 use App\AI\ProviderManager;
+use App\AI\Providers\ElevenLabs\ElevenLabsCostEstimator;
+use App\AI\Support\VideoClipDuration;
 use App\AI\Support\VideoModelCatalog;
 use App\Enums\GenerationJobType;
 use App\Enums\ProjectStatus;
@@ -386,9 +388,10 @@ class StoryboardController extends Controller
      * Verified-rate cost estimate for the WHOLE video shown before launch.
      * Video: per-clip seconds × verified model rate over all scenes (or the
      * target duration when the plan has not been generated yet).
-     * Voice: only where measurable (Replicate TTS per-1k-token rate over the
-     * planned narration + dialogue text); OpenAI TTS has no documented
-     * tokens-per-second figure, so it is reported as not measurable.
+     * Voice: only where measurable — Replicate TTS per-1k-token rate and
+     * ElevenLabs per-character pricing (administrator-configured model
+     * pricing) over the planned narration + dialogue text; anything else is
+     * reported as not measurable.
      *
      * @return array{video: float, voice: float, uncertain: bool}
      */
@@ -404,10 +407,13 @@ class StoryboardController extends Controller
         if ($mode === 'animated') {
             $model = $video->effectiveVideoModel();
 
-            // Per-output-second pricing: round each scene up to the clip
-            // length the model will bill (approximation documented in the UI
+            // Bill the clip lengths the model will actually create (each
+            // scene rounds up to a supported clip length), priced at the
+            // video's resolution tier (approximation documented in the UI
             // as an estimate; provider rounding adds the uncertainty note).
-            $videoUsd = VideoModelCatalog::estimateUsd($model, $billedSeconds, 1);
+            $clipSeconds = $this->animatedClipSeconds($video, $model) ?? $billedSeconds;
+
+            $videoUsd = VideoModelCatalog::estimateUsd($model, $clipSeconds, 1, $video->effectiveVideoResolution());
 
             if ($videoUsd === null) {
                 $videoUsd = 0.0;
@@ -417,13 +423,35 @@ class StoryboardController extends Controller
 
         $voiceUsd = 0.0;
 
-        if ((string) config('ai.env.tts.provider') === 'replicate') {
+        $ttsProvider = (string) config('ai.env.tts.provider');
+
+        if (in_array($ttsProvider, ['replicate', 'elevenlabs'], true)) {
             $chars = (int) $video->scenes()->get()
                 ->sum(fn (Scene $scene): int => mb_strlen((string) $scene->narration_text)
                     + $scene->dialogueLines()->sum(DB::raw('LENGTH(text)')));
 
-            $perThousand = (float) config('ai.replicate.tts.price_per_1k_tokens', 0.06);
-            $voiceUsd = round(max(0.0, ($chars / 1000) * $perThousand), 4);
+            if ($ttsProvider === 'replicate') {
+                $perThousand = (float) config('ai.replicate.tts.price_per_1k_tokens', 0.06);
+                $voiceUsd = round(max(0.0, ($chars / 1000) * $perThousand), 4);
+            } else {
+                // ElevenLabs bills per character from the administrator-
+                // configured model pricing — no invented rates: an unpriced
+                // model stays "unknown" (uncertain) instead of $0.
+                $model = (string) (config('ai.env.tts.model') ?: config('ai.elevenlabs.default_model'));
+
+                $estimated = app(ElevenLabsCostEstimator::class)->estimate(
+                    ProviderCapability::Tts,
+                    'elevenlabs',
+                    $model,
+                    ['kind' => 'tts', 'text_chars' => $chars],
+                );
+
+                if ($estimated !== null) {
+                    $voiceUsd = round($estimated, 4);
+                } else {
+                    $uncertain = true;
+                }
+            }
         } else {
             $uncertain = true;
         }
@@ -440,11 +468,44 @@ class StoryboardController extends Controller
 
         $avgSeconds = $perClipSeconds ?? max(1.0, (float) $video->scenes()->avg('duration_seconds'));
 
-        $usd = VideoModelCatalog::estimateUsd($model, $avgSeconds, $clipCount);
+        $usd = VideoModelCatalog::estimateUsd($model, $avgSeconds, $clipCount, $video->effectiveVideoResolution());
 
         return $usd === null
             ? sprintf('unknown (no verified rate for %s)', $model)
             : sprintf('$%.2f', $usd);
+    }
+
+    /**
+     * Total clip seconds the animated pipeline will bill for this video:
+     * every scene rounds up to a supported clip length of the model (null
+     * when the model has no listed durations — the caller falls back to the
+     * scene-second sum).
+     */
+    private function animatedClipSeconds(Video $video, string $model): ?float
+    {
+        $durations = VideoModelCatalog::durationsFor($model);
+
+        if ($durations === null) {
+            return null;
+        }
+
+        $scenes = $video->scenes()->get();
+
+        if ($scenes->isEmpty()) {
+            return null;
+        }
+
+        $total = 0.0;
+
+        foreach ($scenes as $scene) {
+            $total += VideoClipDuration::resolve(
+                (int) ceil((float) $scene->duration_seconds),
+                $durations,
+                [max(1, (int) ceil((float) $scene->duration_seconds))],
+            );
+        }
+
+        return $total;
     }
 
     /**

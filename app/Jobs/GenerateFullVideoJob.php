@@ -5,6 +5,7 @@ namespace App\Jobs;
 use App\AI\ProviderManager;
 use App\Enums\GenerationJobStatus;
 use App\Enums\GenerationJobType;
+use App\Enums\ProjectStatus;
 use App\Enums\ProviderCapability;
 use App\Enums\SceneStatus;
 use App\Models\GenerationJob;
@@ -49,7 +50,7 @@ use Throwable;
  */
 final class GenerateFullVideoJob implements ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use Dispatchable, FailsGenerationJob, InteractsWithQueue, Queueable, SerializesModels;
 
     public int $tries = 1;
 
@@ -186,6 +187,15 @@ final class GenerateFullVideoJob implements ShouldQueue
         // ------------------------------------------------------------
         $this->guardRequiredScenes($job, $video, $scenes, $animated);
 
+        // The render pre-flight refuses Draft/StoryReady videos. The manual
+        // flow reaches Planned through the "Complete storyboard" endpoint;
+        // the one-click pipeline locks the (validated) scene plan itself, so
+        // it advances the status here — otherwise every automated run fails
+        // at the final assembly with "Complete the storyboard first".
+        if (in_array($video->status, [ProjectStatus::Draft, ProjectStatus::StoryReady], true)) {
+            $video->update(['status' => ProjectStatus::Planned]);
+        }
+
         $renderJob = $this->launchStageJob($project, $video, GenerationJobType::VideoRender, [
             'presentation_mode' => $video->effectivePresentationMode()->value,
         ]);
@@ -251,9 +261,23 @@ final class GenerateFullVideoJob implements ShouldQueue
 
             // Re-dispatch every loop pass (deduped): scenes whose references
             // just landed get their image jobs queued here.
-            $imageDispatcher->dispatchPendingForVideo($video);
+            $summary = $imageDispatcher->dispatchPendingForVideo($video);
 
             $this->awaitStage($job, 'images', $video, GenerationJobType::SceneImage, $progressFloor, $progressFloor + 20);
+
+            // Scenes "waiting" on character references produce NO scene-image
+            // rows yet, so the await above returns immediately and a naive
+            // missing-scenes check would burn the whole retry budget while
+            // the reference jobs are still running normally. Wait for the
+            // project-scoped reference jobs to settle first, then re-dispatch
+            // the scenes that were blocked on them.
+            if ($summary['waiting'] > 0) {
+                $this->awaitStageFor($job, 'images', $project->generationJobs(), GenerationJobType::CharacterReference, $progressFloor, $progressFloor + 20);
+
+                $imageDispatcher->dispatchPendingForVideo($video);
+
+                $this->awaitStage($job, 'images', $video, GenerationJobType::SceneImage, $progressFloor, $progressFloor + 20);
+            }
 
             $scenes->each(fn (Scene $scene) => $scene->refresh());
 
@@ -433,11 +457,29 @@ final class GenerateFullVideoJob implements ShouldQueue
         int $progressFloor,
         ?int $progressCeiling,
     ): void {
+        $this->awaitStageFor($job, $stage, $video->generationJobs(), $type, $progressFloor, $progressCeiling);
+    }
+
+    /**
+     * Waits until no queued/running rows remain for the stage's job type in
+     * the given relation scope (video-scoped stage jobs or project-scoped
+     * ones such as character references). Returns when the stage settled
+     * (succeeded or failed rows only) or throws when the configured stage
+     * window expires.
+     */
+    private function awaitStageFor(
+        GenerationJob $job,
+        string $stage,
+        $jobsRelation,
+        GenerationJobType $type,
+        int $progressFloor,
+        ?int $progressCeiling,
+    ): void {
         $interval = max(1, (int) config('ai.pipeline.poll_interval_seconds', 5));
         $deadline = now()->addSeconds(max(60, (int) config('ai.pipeline.stage_timeout_seconds', 1800)));
 
         while (now()->lessThan($deadline)) {
-            $live = $video->generationJobs()
+            $live = $jobsRelation
                 ->where('type', $type->value)
                 ->whereIn('status', [GenerationJobStatus::Queued->value, GenerationJobStatus::Running->value])
                 ->count();

@@ -117,6 +117,60 @@ class VideoManagementTest extends TestCase
         $this->assertSame('simple_2d_cartoon', $this->project->fresh()->visual_style);
     }
 
+    public function test_video_resolution_must_be_a_tier_the_selected_model_offers(): void
+    {
+        $video = $this->makeVideo($this->project, ['title' => 'Res']);
+
+        // Sub-floor or unlisted tier for the model → refused.
+        $this->patch(route('videos.update', [$this->project, $video]), [
+            'title' => 'Res',
+            'target_duration_seconds' => 60,
+            'settings' => [
+                'video_model' => 'minimax/hailuo-02',
+                'video_resolution' => '512p',
+            ],
+        ])->assertSessionHasErrors(['settings.video_resolution']);
+
+        // A listed tier persists and becomes the effective resolution.
+        $this->patch(route('videos.update', [$this->project, $video]), [
+            'title' => 'Res',
+            'target_duration_seconds' => 60,
+            'settings' => [
+                'video_model' => 'minimax/hailuo-02',
+                'video_resolution' => '1080p',
+            ],
+        ])->assertRedirect();
+
+        $this->assertSame('1080p', $video->fresh()->effectiveVideoResolution());
+    }
+
+    public function test_video_resolution_falls_back_to_the_model_catalog_default(): void
+    {
+        // The suite pins VIDEO_MODEL env empty; pin the catalog default so
+        // the effective model is deterministic (production: env or config).
+        config(['ai.replicate.default_model' => 'minimax/hailuo-02']);
+
+        $video = $this->makeVideo($this->project, ['title' => 'Res']);
+
+        $this->assertSame('minimax/hailuo-02', $video->effectiveVideoModel());
+        $this->assertSame('768p', $video->effectiveVideoResolution());
+
+        // An env default applies when no video/project setting exists.
+        config(['ai.env.video.resolution' => '1080p']);
+
+        $this->assertSame('1080p', $video->fresh()->effectiveVideoResolution());
+
+        // A stale stored tier (removed from the catalog) falls back too.
+        $video->update(['settings' => ['video_resolution' => '512p']]);
+
+        $this->assertSame('1080p', $video->fresh()->effectiveVideoResolution());
+
+        // Single-resolution models always use their own catalog value.
+        $video->update(['settings' => ['video_model' => 'bytedance/seedance-1-pro', 'video_resolution' => null]]);
+
+        $this->assertSame('720p', $video->fresh()->effectiveVideoResolution());
+    }
+
     public function test_resetting_an_override_restores_the_project_default_without_touching_siblings(): void
     {
         $videoA = $this->makeVideo($this->project, ['visual_style_override' => 'anime']);

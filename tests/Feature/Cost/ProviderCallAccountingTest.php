@@ -157,7 +157,7 @@ class ProviderCallAccountingTest extends TestCase
         $this->assertSame(CostType::Actual, $call->cost_type);
         $this->assertSame(ChargeStatus::Confirmed, $call->charge_status);
         $this->assertSame('measured_usage_x_list_rates', $call->calculation_method);
-        $this->assertSame('openai-text-2026-10-29', $call->rate_version);
+        $this->assertSame('openai-text-'.config('ai.rate_version'), $call->rate_version);
         $this->assertSame('resp_story_1', $call->provider_request_id);
         $this->assertSame(123, $call->input_tokens);
         $this->assertSame(456, $call->output_tokens);
@@ -207,7 +207,7 @@ class ProviderCallAccountingTest extends TestCase
         $this->assertSame(CostType::Estimate, $call->cost_type);
         $this->assertSame(ChargeStatus::Confirmed, $call->charge_status);
         $this->assertSame('no_usage_payload', $call->calculation_method);
-        $this->assertSame('openai-tts-2026-10-29', $call->rate_version);
+        $this->assertSame('openai-tts-'.config('ai.rate_version'), $call->rate_version);
         $this->assertNotNull($call->cost_estimate, 'The pre-call estimate is retained as the amount figure');
     }
 

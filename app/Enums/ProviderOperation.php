@@ -21,6 +21,7 @@ enum ProviderOperation: string
     case DialogueTts = 'dialogue_tts';
     case VoicePreview = 'voice_preview';
     case DialogueVoiceAssignment = 'dialogue_voice_assignment';
+    case PromptSafetyRewrite = 'prompt_safety_rewrite';
     case MusicGeneration = 'music_generation';
 
     /**
@@ -29,7 +30,7 @@ enum ProviderOperation: string
     public function capability(): ProviderCapability
     {
         return match ($this) {
-            self::Story, self::ScenePlanning, self::VideoMetadata, self::DialogueVoiceAssignment => ProviderCapability::Text,
+            self::Story, self::ScenePlanning, self::VideoMetadata, self::DialogueVoiceAssignment, self::PromptSafetyRewrite => ProviderCapability::Text,
             self::CharacterReference, self::SceneImage => ProviderCapability::Image,
             self::SceneVideo => ProviderCapability::Video,
             self::NarrationTts, self::DialogueTts, self::VoicePreview => ProviderCapability::Tts,

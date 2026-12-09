@@ -6,46 +6,45 @@ use App\Enums\AssetType;
 use App\Enums\GenerationJobStatus;
 use App\Enums\GenerationJobType;
 use App\Enums\ProjectStatus;
+use App\Models\GenerationJob;
 use App\Models\Project;
 use App\Services\GenerationJobGuard;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Storage;
 
 /**
- * Stale-render sweep (PHASE_06: scheduler entry). A worker crash can leave a
- * queued/running render job row forever, which would block every future
- * render of the project, or a project stuck in `rendering`. Also removes
- * orphaned render temp dirs and quarantined gate artifacts older than the
- * configured retention.
+ * Stale-generation sweep (PHASE_06: scheduler entry). A worker crash (or a
+ * restart that re-picks a job after the driver's retry_after and fails it
+ * before handle() runs) can leave a queued/running generation job row of
+ * ANY type forever — which keeps the UI showing "running", blocks future
+ * launches for the video/project, or leaves a project stuck in `rendering`.
+ * Also removes orphaned render temp dirs and quarantined gate artifacts
+ * older than the configured retention.
  */
 class SweepStaleRenders extends Command
 {
     protected $signature = 'render:sweep-stale';
 
-    protected $description = 'Cancel stale render jobs, resolve stuck rendering projects, and remove orphaned render temp/quarantine files';
+    protected $description = 'Cancel stale generation job rows (any type), resolve stuck rendering projects, and remove orphaned render temp/quarantine files';
 
     private const ORPHAN_HOURS = 24;
 
-    public function handle(GenerationJobGuard $guard): int
+    public function handle(): int
     {
-        $projects = Project::query()
-            ->whereHas('generationJobs', fn ($query) => $query
-                ->where('type', GenerationJobType::VideoRender->value)
-                ->whereIn('status', [GenerationJobStatus::Queued->value, GenerationJobStatus::Running->value])
-                ->where('updated_at', '<', now()->subMinutes(GenerationJobGuard::STALE_MINUTES)))
-            ->pluck('id');
-
-        $cancelled = 0;
-
-        foreach ($projects as $projectId) {
-            $project = Project::query()->find($projectId);
-
-            if ($project === null) {
-                continue;
-            }
-
-            $cancelled += $guard->cancelStale($project, GenerationJobType::VideoRender);
-        }
+        // Generic pass over every job type (story, planning, images, videos,
+        // voices, references, pipeline, render): any queued/running row not
+        // touched for the stale window is dead — live jobs update their row
+        // continuously (the pipeline polls every few seconds, provider jobs
+        // finish well inside the window).
+        $cancelled = GenerationJob::query()
+            ->whereIn('status', [GenerationJobStatus::Queued->value, GenerationJobStatus::Running->value])
+            ->where('updated_at', '<', now()->subMinutes(GenerationJobGuard::STALE_MINUTES))
+            ->update([
+                'status' => GenerationJobStatus::Cancelled->value,
+                'finished_at' => now(),
+                'error_message' => 'This job was cancelled automatically because it appeared stuck (no update for '.GenerationJobGuard::STALE_MINUTES.' minutes).',
+                'error_class' => GenerationJobGuard::class,
+            ]);
 
         $resolved = 0;
 

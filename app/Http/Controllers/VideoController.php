@@ -175,6 +175,8 @@ class VideoController extends Controller
             'generation_mode_override' => $video->settings['generation_mode'] ?? null,
             'video_model' => $video->effectiveVideoModel(),
             'video_model_override' => $video->settings['video_model'] ?? null,
+            'video_resolution' => $video->effectiveVideoResolution(),
+            'video_resolution_override' => $video->settings['video_resolution'] ?? null,
         ];
     }
 }

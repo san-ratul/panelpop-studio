@@ -108,6 +108,31 @@ return [
             'presentation_mode' => 'narrator',
             'brief_scaffold' => 'A gentle bedtime story for children about: ',
         ],
+        'ai-story-series' => [
+            'label' => 'AI Story Series',
+            'description' => 'Create connected AI-animated episodes from a single story. Maintain consistent characters, cinematic scenes, voiceovers, and captions across multiple episodes.',
+            'category' => 'story',
+            'visual_style' => 'animated_2d_cartoon',
+            'presentation_mode' => 'narrator',
+            'brief_scaffold' => 'A connected multi-episode story series about: ',
+            // Story-series workflows may pick any supported style; the list
+            // keeps the dropdown tool-filterable (ToolLibrary contract).
+            'allowed_visual_styles' => [
+                'simple_2d_cartoon',
+                'animated_2d_cartoon',
+                'comic_book',
+                'anime',
+                'storybook',
+                'watercolor',
+                'papercut',
+                'claymation',
+                'pixel_art',
+            ],
+            // Multi-episode storytelling: the project form gains story idea,
+            // planned episode count and story continuity (project-level
+            // settings reused by every episode).
+            'story_series' => true,
+        ],
     ],
 
 ];

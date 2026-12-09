@@ -1,5 +1,5 @@
 <script setup>
-import { useForm } from '@inertiajs/vue3';
+import { Head, useForm } from '@inertiajs/vue3';
 import BaseButton from '@/Components/Form/BaseButton.vue';
 import CheckboxInput from '@/Components/Form/CheckboxInput.vue';
 import TextInput from '@/Components/Form/TextInput.vue';
@@ -19,6 +19,7 @@ function submit() {
 
 <template>
     <div class="flex min-h-screen items-center justify-center bg-gray-50 px-4">
+        <Head title="Log in" />
         <div class="w-full max-w-md">
             <div class="mb-6 text-center">
                 <h1 class="text-2xl font-semibold text-gray-900">Log in</h1>

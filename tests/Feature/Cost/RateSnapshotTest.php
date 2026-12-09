@@ -28,7 +28,7 @@ class RateSnapshotTest extends TestCase
 
         $this->assertNotNull($text);
         $this->assertSame('openai', $text->provider);
-        $this->assertSame('openai-text-2026-10-29', $text->version);
+        $this->assertSame('openai-text-'.config('ai.rate_version'), $text->version);
         $this->assertSame('USD', $text->currency);
         // MySQL JSON normalizes 1.0 → 1; compare numerically.
         $this->assertEqualsWithDelta(1.0, $text->rates['input'], 1e-12);
@@ -68,11 +68,12 @@ class RateSnapshotTest extends TestCase
         $this->artisan('cost:snapshot-rates')->assertSuccessful();
 
         $this->assertSame(14, ProviderRate::query()->count());
+        $baseVersion = config('ai.rate_version');
         $this->assertSame(
             7,
-            ProviderRate::query()->where('version', 'openai-text-2026-10-29')->count()
-                + ProviderRate::query()->where('version', 'openai-image-2026-10-29')->count()
-                + ProviderRate::query()->where('version', 'openai-tts-2026-10-29')->count(),
+            ProviderRate::query()->where('version', 'openai-text-'.$baseVersion)->count()
+                + ProviderRate::query()->where('version', 'openai-image-'.$baseVersion)->count()
+                + ProviderRate::query()->where('version', 'openai-tts-'.$baseVersion)->count(),
         );
         $this->assertSame(
             7,

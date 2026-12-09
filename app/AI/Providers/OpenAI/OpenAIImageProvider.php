@@ -52,20 +52,20 @@ final class OpenAIImageProvider implements ConfigurableProvider, ImageProvider
         $this->resolved = $provider;
     }
 
-    public function generateCharacterReference(CharacterBrief $character, string $style): ImageResult
+    public function generateCharacterReference(CharacterBrief $character, string $style, ?string $promptOverride = null): ImageResult
     {
         return $this->generate(
-            prompt: $this->prompts->characterReferencePrompt($character, $style),
+            prompt: $promptOverride ?? $this->prompts->characterReferencePrompt($character, $style),
             kind: 'character_reference',
             size: $this->setting('size_character', '1024x1024'),
             references: [],
         );
     }
 
-    public function generateSceneImage(SceneBrief $scene, array $characterReferences): ImageResult
+    public function generateSceneImage(SceneBrief $scene, array $characterReferences, ?string $promptOverride = null): ImageResult
     {
         return $this->generate(
-            prompt: $this->prompts->scenePrompt($scene, $characterReferences),
+            prompt: $promptOverride ?? $this->prompts->scenePrompt($scene, $characterReferences),
             kind: 'scene_image',
             size: $this->setting('size_scene', '1024x1536'),
             references: $characterReferences,
@@ -92,6 +92,7 @@ final class OpenAIImageProvider implements ConfigurableProvider, ImageProvider
                 $response->status(),
                 $this->httpErrorMessage($response),
                 $response->header('Retry-After'),
+                $this->httpErrorCode($response),
             );
         }
 
@@ -296,6 +297,17 @@ final class OpenAIImageProvider implements ConfigurableProvider, ImageProvider
             : sprintf('The OpenAI image API returned HTTP %d.', $response->status());
 
         return $this->sanitize($message);
+    }
+
+    /**
+     * Structured provider error code (e.g. "content_policy_violation") used
+     * for reliable safety-rejection classification before message matching.
+     */
+    private function httpErrorCode(Response $response): ?string
+    {
+        $code = $response->json('error.code');
+
+        return is_string($code) && trim($code) !== '' ? trim($code) : null;
     }
 
     private function sanitize(string $message): string

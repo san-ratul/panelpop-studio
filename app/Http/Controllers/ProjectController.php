@@ -38,6 +38,31 @@ class ProjectController extends Controller
         return self::catalogOptions('languages', $current);
     }
 
+    /**
+     * Visual style catalog filtered to the tool preset's allowed styles;
+     * unfiltered when the tool does not restrict them.
+     *
+     * @param  array<string, mixed>|null  $tool
+     * @return list<array<string, string>>
+     */
+    public static function styleOptionsForTool(?array $tool, ?string $current = null): array
+    {
+        $options = self::styleOptions($current);
+
+        $allowed = is_array($tool['allowed_visual_styles'] ?? null)
+            ? array_values(array_map(static fn (mixed $style): string => (string) $style, $tool['allowed_visual_styles']))
+            : null;
+
+        if ($allowed === null || $allowed === []) {
+            return $options;
+        }
+
+        return array_values(array_filter(
+            $options,
+            static fn (array $option): bool => in_array($option['value'], $allowed, true)
+        ));
+    }
+
     private static function catalogOptions(string $key, ?string $current): array
     {
         $catalog = collect(config('catalog.'.$key, []))
@@ -57,7 +82,7 @@ class ProjectController extends Controller
 
         return Inertia::render('Projects/Create', [
             'presentationModes' => self::presentationModes(),
-            'visualStyles' => self::styleOptions(),
+            'visualStyles' => self::styleOptionsForTool($tool),
             'languages' => self::languageOptions(),
             'toolPreset' => $tool === null ? null : [
                 'slug' => $toolSlug,
@@ -65,6 +90,7 @@ class ProjectController extends Controller
                 'visual_style' => (string) ($tool['visual_style'] ?? ''),
                 'presentation_mode' => (string) ($tool['presentation_mode'] ?? ''),
                 'brief_scaffold' => (string) ($tool['brief_scaffold'] ?? ''),
+                'story_series' => ToolRegistry::isStorySeries((string) $toolSlug),
             ],
         ]);
     }

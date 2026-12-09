@@ -1,0 +1,5 @@
+# Taste
+
+## Product priorities
+- On the video-generator project, output quality outranks cost savings: requires real AI motion in every scene and explicitly rejected the cheaper hybrid Ken-Burns/still-scene approach ("no frozen/slideshow time"). When asked directly ("how can we do this without compromising video quality?"), the user chose a hard ≥768p resolution floor — rejecting cheaper sub-768p tiers (512p/480p) even when they were the recommended cost lever — and wants cheaper model/resolution swaps gated by blind side-by-side quality checks (a swap ships only if output is indistinguishable-or-better); a failed gate means staying on the current configuration. Cost reductions must never degrade motion or resolution. Confidence: 0.95
+- Cost targets must be aggressive: when a ~$1.3–1.7/60s plan was proposed as the catalog floor, the user pushed back ("still too much") demanding ~$0.3–0.5 per fully-animated video — favor verifying/integrating cheaper upstream models (budget video/image models) over accepting the existing catalog's floor. Confidence: 0.7

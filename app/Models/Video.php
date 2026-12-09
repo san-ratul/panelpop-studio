@@ -186,4 +186,38 @@ class Video extends Model
         return VideoModelCatalog::defaultModelFor($providerSlug)
             ?? VideoModelCatalog::primaryDefaultModel();
     }
+
+    /**
+     * AI clip resolution in force. Resolution: video setting → project
+     * setting → env VIDEO_RESOLUTION → the model's verified catalog default.
+     * A stored value is honored only when the model lists it as a selectable
+     * tier (the catalog enforces the product quality floor — nothing below
+     * the listed tiers can ever be selected); models priced as a single
+     * resolution always use their own catalog value.
+     */
+    public function effectiveVideoResolution(): ?string
+    {
+        $model = $this->effectiveVideoModel();
+
+        $candidates = [
+            $this->settings['video_resolution'] ?? null,
+            $this->project->settings['video_resolution'] ?? null,
+            config('ai.env.video.resolution'),
+        ];
+
+        foreach ($candidates as $candidate) {
+            if (is_string($candidate) && $candidate !== '' && self::resolutionIsSelectable($model, $candidate)) {
+                return $candidate;
+            }
+        }
+
+        return VideoModelCatalog::defaultResolutionFor($model);
+    }
+
+    private static function resolutionIsSelectable(string $model, string $resolution): bool
+    {
+        $tiers = VideoModelCatalog::resolutionsFor($model);
+
+        return $tiers !== null && array_key_exists($resolution, $tiers);
+    }
 }

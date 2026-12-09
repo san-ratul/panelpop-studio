@@ -8,6 +8,7 @@ use App\Enums\GenerationJobType;
 use App\Http\Controllers\Support\GenerationJobPresenter;
 use App\Http\Requests\CharacterRequest;
 use App\Models\Character;
+use App\Models\ElevenLabsVoice;
 use App\Models\Project;
 use App\Services\AgeVoiceResolver;
 use App\Services\GenerationJobGuard;
@@ -42,6 +43,7 @@ class CharacterController extends Controller
             'voiceGroups' => VoiceCatalog::voiceGroups(),
             'stylePresets' => VoiceCatalog::stylePresets(),
             'defaultVoice' => VoiceCatalog::defaultVoice(),
+            'voiceCatalogProvider' => self::ttsProvider(),
         ]);
     }
 
@@ -67,6 +69,7 @@ class CharacterController extends Controller
             'defaultVoice' => VoiceCatalog::defaultVoice(),
             'voiceHonestyNote' => VoiceCatalog::honestyNote(),
             'ageSuggestion' => AgeVoiceResolver::suggest($character->age_years, $character->gender),
+            'voiceCatalogProvider' => self::ttsProvider(),
         ]);
     }
 
@@ -90,9 +93,20 @@ class CharacterController extends Controller
             ->with('success', 'Character deleted.');
     }
 
-    public function generateReference(Project $project, Character $character): RedirectResponse
+    public function generateReference(Request $request, Project $project, Character $character): RedirectResponse
     {
         $this->authorize('update', $character);
+
+        // Safety Prompt Recovery UI: after a safety rejection the user may
+        // retry with a manually edited prompt — it overrides the composed
+        // prompt for this generation only (the character data stays intact).
+        $validated = $request->validate([
+            'prompt' => ['nullable', 'string', 'max:4000'],
+        ]);
+
+        $promptOverride = isset($validated['prompt']) && trim($validated['prompt']) !== ''
+            ? trim($validated['prompt'])
+            : null;
 
         $this->jobGuard->cancelStaleForSubject(
             $project,
@@ -118,10 +132,16 @@ class CharacterController extends Controller
             ]);
         }
 
-        $this->jobGuard->launch($project, GenerationJobType::CharacterReference, [
+        $payload = [
             'character_id' => $character->id,
             'character_name' => $character->name,
-        ]);
+        ];
+
+        if ($promptOverride !== null) {
+            $payload['prompt_override'] = $promptOverride;
+        }
+
+        $this->jobGuard->launch($project, GenerationJobType::CharacterReference, $payload);
 
         return redirect()->route('characters.index', $project)
             ->with('success', sprintf('Reference image generation queued for %s.', $character->name));
@@ -166,6 +186,8 @@ class CharacterController extends Controller
 
     public static function present(Character $character): array
     {
+        $voice = $character->voice_config['voice'] ?? null;
+
         return [
             'id' => $character->id,
             'name' => $character->name,
@@ -174,10 +196,34 @@ class CharacterController extends Controller
             'description' => $character->description,
             'consistency_notes' => $character->consistency_notes,
             'voice_config' => $character->voice_config,
+            // Resolved voice name for the card UI: the synced provider
+            // catalog (voice ids are opaque) falls back to the static UI
+            // catalog, then to the raw stored id.
+            'voice_label' => self::resolvedVoiceLabel(is_string($voice) ? $voice : null),
             'has_reference_image' => $character->reference_asset_id !== null,
             'reference_image_url' => $character->reference_asset_id !== null
                 ? route('assets.show', ['project' => $character->project_id, 'asset' => $character->reference_asset_id])
                 : null,
         ];
+    }
+
+    private static function ttsProvider(): string
+    {
+        return (string) config('ai.env.tts.provider');
+    }
+
+    private static function resolvedVoiceLabel(?string $voice): ?string
+    {
+        if ($voice === null || $voice === '') {
+            return null;
+        }
+
+        if (self::ttsProvider() === 'elevenlabs') {
+            $cached = ElevenLabsVoice::query()->where('voice_id', $voice)->first();
+
+            return $cached?->name;
+        }
+
+        return AgeVoiceResolver::voiceLabel($voice);
     }
 }

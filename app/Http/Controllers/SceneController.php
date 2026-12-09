@@ -12,6 +12,7 @@ use App\Models\Scene;
 use App\Models\Video;
 use App\Services\GenerationJobGuard;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class SceneController extends Controller
@@ -81,9 +82,20 @@ class SceneController extends Controller
             ->with('success', 'Scenes reordered.');
     }
 
-    public function generateImage(Project $project, Video $video, Scene $scene): RedirectResponse
+    public function generateImage(Request $request, Project $project, Video $video, Scene $scene): RedirectResponse
     {
         $this->authorize('update', $scene);
+
+        // Safety Prompt Recovery UI: after a safety rejection the user may
+        // retry with a manually edited prompt — it overrides the composed
+        // prompt for this generation only (scene content stays untouched).
+        $validated = $request->validate([
+            'image_prompt' => ['nullable', 'string', 'max:4000'],
+        ]);
+
+        $promptOverride = isset($validated['image_prompt']) && trim($validated['image_prompt']) !== ''
+            ? trim($validated['image_prompt'])
+            : null;
 
         // Explicit per-scene intent supersedes any live job for this scene:
         // an aborted request or killed worker leaves a dead queued/running
@@ -102,11 +114,17 @@ class SceneController extends Controller
             $scene->update(['status' => SceneStatus::ImagePending, 'error_message' => null]);
         }
 
-        $this->jobGuard->launch($project, GenerationJobType::SceneImage, [
+        $payload = [
             'scene_id' => $scene->id,
             'scene_number' => $scene->number,
             'force' => $force,
-        ], $video);
+        ];
+
+        if ($promptOverride !== null) {
+            $payload['prompt_override'] = $promptOverride;
+        }
+
+        $this->jobGuard->launch($project, GenerationJobType::SceneImage, $payload, $video);
 
         return redirect()->route('storyboard.show', [$project, $video])
             ->with('success', sprintf('Image generation queued for scene %d.', $scene->number));
@@ -132,6 +150,8 @@ class SceneController extends Controller
     {
         $narrationMeta = $scene->narrationAudioAsset?->meta ?? [];
         $clipMeta = $scene->videoAsset?->meta ?? [];
+        $imageMeta = is_array($scene->imageAsset?->meta) ? $scene->imageAsset->meta : [];
+        $safetyRecovery = is_array($imageMeta['safety_recovery'] ?? null) ? $imageMeta['safety_recovery'] : null;
 
         return [
             'id' => $scene->id,
@@ -150,6 +170,15 @@ class SceneController extends Controller
             'has_image' => $scene->image_asset_id !== null,
             'image_url' => $scene->image_asset_id !== null
                 ? route('assets.show', ['project' => $scene->video->project_id, 'asset' => $scene->image_asset_id])
+                : null,
+            // Safety Prompt Recovery summary (asset meta): the current image
+            // was generated with an automatically adjusted prompt.
+            'image_prompt_adjusted' => is_array($safetyRecovery) && ($safetyRecovery['adjusted'] ?? false) === true,
+            'adjusted_image_prompt' => is_array($safetyRecovery) && is_string($safetyRecovery['final_prompt'] ?? null)
+                ? $safetyRecovery['final_prompt']
+                : null,
+            'original_image_prompt' => is_array($safetyRecovery) && is_string($safetyRecovery['original_prompt'] ?? null)
+                ? $safetyRecovery['original_prompt']
                 : null,
             'has_clip' => $scene->video_asset_id !== null,
             'clip_url' => $scene->video_asset_id !== null

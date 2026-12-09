@@ -56,7 +56,10 @@ final class StoryPromptBuilder
         $language = (string) ($constraints->extra['language'] ?? 'en');
         $existing = $constraints->extra['characters'] ?? [];
 
-        $sceneCount = max(3, min(12, (int) round($constraints->targetDurationSeconds / 8)));
+        // Clip-aligned planning: scenes at the video model's clip length play
+        // their animation start-to-end with no frozen last-frame hold.
+        $clipTargetSeconds = max(1, (int) ($constraints->extra['clip_target_seconds'] ?? 6));
+        $sceneCount = max(3, min(16, (int) round($constraints->targetDurationSeconds / $clipTargetSeconds)));
         $tolerance = rtrim(rtrim(number_format($constraints->toleranceSeconds, 1, '.', ''), '0'), '.');
 
         $system = "You storyboard cartoon shorts into structured scene plans.\n"
@@ -102,7 +105,8 @@ final class StoryPromptBuilder
         $user = "Story title: {$story->title}\n\nStory:\n{$story->fullText}\n\n"
             ."Plan this story into scenes.\n\n"
             ."Constraints:\n"
-            ."- Use about {$sceneCount} scenes (between 3 and 12).\n"
+            ."- Use about {$sceneCount} scenes (between 3 and 16).\n"
+            ."- Each scene should be about {$clipTargetSeconds} seconds — one animation clip plays through the whole scene, so scenes this long keep every second moving with no frozen hold at the end.\n"
             ."- Scene durations must be between 3 and 20 seconds and sum to exactly {$constraints->targetDurationSeconds} seconds (tolerance {$tolerance} s).\n"
             ."- image_prompt must describe a {$visualStyle} cartoon illustration in vertical 9:16 composition, including character looks so images stay consistent.\n"
             ."- Every named character must appear in the characters array with a visual description.\n"

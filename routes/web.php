@@ -70,9 +70,12 @@ Route::middleware('auth')->group(function () {
     Route::post('/generation/estimate', [CostEstimateController::class, 'store'])->name('generation.estimate');
 
     // Voice library (AITUBER mission §10): provider-synced ElevenLabs
-    // catalog with search/filter/preview.
+    // catalog with search/filter/preview. The sync is chunked — one account
+    // + shared-library page per request — driven by the UI in a loop.
     Route::get('/voices', [VoiceLibraryController::class, 'index'])->name('voices.index');
+    Route::get('/voices/search', [VoiceLibraryController::class, 'search'])->name('voices.search');
     Route::post('/voices/sync', [VoiceLibraryController::class, 'sync'])->name('voices.sync');
+    Route::post('/voices/sync/page', [VoiceLibraryController::class, 'syncPage'])->name('voices.sync-page');
     Route::get('/voices/{voice}/preview', [VoiceLibraryController::class, 'preview'])
         ->withoutScopedBindings()
         ->name('voices.preview');

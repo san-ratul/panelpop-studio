@@ -102,9 +102,12 @@ class ReplicateVideoProviderTest extends TestCase
 
             $body = $request->data();
 
-            // Pinned catalog version (reproducible; verified schema).
+            // Pinned catalog version (reproducible; re-verified against the
+            // live API on 2026-11-02). Asserted from the config so the test
+            // validates the adapter pins whatever catalog version is
+            // configured, not a frozen hash.
             $this->assertSame(
-                '89a2696cf16b9aa6536d766585e0fc3a5c6f8082cd7eeb2f89f2bf88eb28d4af',
+                config('ai.replicate.models')['wan-video/wan-2.5-i2v-fast']['version'],
                 $body['version'],
             );
 
