@@ -13,6 +13,11 @@ use App\Models\ElevenLabsVoice;
  * starting point the user confirms on the character page (and can preview).
  *
  * Provider behavior:
+ * - voxcpm2 (LOCAL provider): suggests one of the ten built-in preset
+ *   voices (config/local_ai.php) matched by age band + gender. The child
+ *   presets are synthesized CHILDLIKE CHARACTER VOICES (tuned reference
+ *   conditioning — no real child voice) and the note says to preview the
+ *   voice before relying on it.
  * - elevenlabs (PRIMARY provider): suggests a voice from the SYNCED provider
  *   library matched by gender + age labels (child/teen bands prefer young
  *   age labels). Provider labels are unverified — the note tells the user
@@ -41,6 +46,10 @@ final class AgeVoiceResolver
 
         $band = self::band($ageYears);
         $gender = in_array($gender, ['female', 'male', 'neutral'], true) ? $gender : 'neutral';
+
+        if ((string) config('ai.env.tts.provider') === 'voxcpm2') {
+            return self::voxcpm2Suggestion($band, $gender, $ageYears);
+        }
 
         if ((string) config('ai.env.tts.provider') === 'elevenlabs') {
             return self::elevenLabsSuggestion($band, $gender, $ageYears);
@@ -152,6 +161,44 @@ final class AgeVoiceResolver
             $ageYears <= 17 => 'teen',
             default => 'adult',
         };
+    }
+
+    /**
+     * Local VoxCPM2 suggestion: one of the ten built-in preset voices by
+     * age band + gender. Always a suggestion — the user previews and
+     * confirms on the character page.
+     */
+    private static function voxcpm2Suggestion(string $band, string $gender, int $ageYears): ?array
+    {
+        $configured = (array) config('local_ai.voxcpm2.presets', []);
+
+        $slug = match ([$band, $gender]) {
+            ['child', 'male'] => 'boy-playful',
+            ['child', 'female'] => 'girl-playful',
+            ['child', 'neutral'] => 'girl-gentle',
+            ['teen', 'male'] => 'boy-gentle',
+            ['teen', 'female'] => 'female-bright',
+            ['teen', 'neutral'] => 'male-expressive',
+            ['adult', 'male'] => 'male-natural',
+            ['adult', 'female'] => 'female-natural',
+            default => 'female-natural',
+        };
+
+        if (! isset($configured[$slug])) {
+            return null;
+        }
+
+        $label = $configured[$slug]['label'] ?? $slug;
+
+        return [
+            'voice' => 'preset:'.$slug,
+            'note' => sprintf(
+                'Suggested local preset for age %d (%s): %s. Child presets are synthesized childlike character voices (never real child samples) — preview the voice before use.',
+                $ageYears,
+                $gender,
+                $label,
+            ),
+        ];
     }
 
     private static function replicateVoice(string $band, string $gender): ?string

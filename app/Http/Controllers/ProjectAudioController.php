@@ -19,6 +19,7 @@ use App\Models\ElevenLabsVoice;
 use App\Models\Project;
 use App\Models\Scene;
 use App\Models\Video;
+use App\Models\VoiceProfile;
 use App\Services\AudioLicenceGate;
 use App\Services\MusicUploadPersister;
 use App\Services\VoiceGenerationDispatcher;
@@ -263,6 +264,7 @@ class ProjectAudioController extends Controller
             'voice' => ['nullable', 'string', 'max:120'],
             'instructions' => ['nullable', 'string', 'max:4096'],
             'speed' => ['nullable', 'numeric', 'min:0.25', 'max:4.0'],
+            'voice_profile_id' => ['nullable', 'integer', 'min:1'],
             'inherit' => ['nullable', 'boolean'],
         ]);
 
@@ -274,6 +276,20 @@ class ProjectAudioController extends Controller
             unset($settings['narration_voice_config']);
         } else {
             $config = [];
+
+            if (is_int($data['voice_profile_id'] ?? null)) {
+                // Custom voice profile (ownership enforced at synthesis time;
+                // assignment is user-scoped).
+                $profile = VoiceProfile::query()
+                    ->where('user_id', $request->user()->id)
+                    ->find($data['voice_profile_id']);
+
+                if ($profile === null) {
+                    return back()->with('warning', 'The selected voice profile was not found for your account.');
+                }
+
+                $config['voice_profile_id'] = $profile->id;
+            }
 
             if (is_string($data['voice'] ?? null) && trim($data['voice']) !== '') {
                 $config['voice'] = trim($data['voice']);

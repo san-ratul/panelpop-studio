@@ -6,6 +6,7 @@ import BaseButton from '@/Components/Form/BaseButton.vue';
 import CharacterVoicePicker from '@/Components/CharacterVoicePicker.vue';
 import CollapsibleSection from '@/Components/CollapsibleSection.vue';
 import JobReports from '@/Components/JobReports.vue';
+import ProviderBadge from '@/Components/ProviderBadge.vue';
 import TextArea from '@/Components/Form/TextArea.vue';
 import TextInput from '@/Components/Form/TextInput.vue';
 import { createRouteResolver } from '@/route.js';
@@ -46,6 +47,14 @@ const props = defineProps({
     voiceCatalogProvider: {
         type: String,
         default: '',
+    },
+    imageProviderInfo: {
+        type: Object,
+        default: null,
+    },
+    localVoiceVoices: {
+        type: Array,
+        default: () => [],
     },
 });
 
@@ -105,6 +114,14 @@ function characterVoiceLabel(character) {
 
 // Reference job report counts for the Reports button: running jobs (live
 // count), failures (red) and safety-adjusted successes (amber warning).
+// Voice synthesis provider (TTS badge) — Local VoxCPM2 vs a paid cloud
+// voice provider.
+const voiceProviderInfo = computed(() => props.voiceCatalogProvider === 'voxcpm2'
+    ? { provider: 'voxcpm2', model: 'openbmb/VoxCPM2', label: 'Local VoxCPM2', local: true }
+    : (props.voiceCatalogProvider
+        ? { provider: props.voiceCatalogProvider, model: props.defaultVoice || props.voiceCatalogProvider, label: props.voiceCatalogProvider, local: false }
+        : null));
+
 const referenceActiveCount = computed(
     () => props.referenceJobs.filter((job) => ['queued', 'running'].includes(job.status)).length,
 );
@@ -130,7 +147,9 @@ const createForm = useForm({
     description: '',
     consistency_notes: '',
     voice: '',
+    voiceProvider: null,
     style: 'natural',
+    speed: 1.0,
 });
 
 const referenceForm = useForm({});
@@ -146,6 +165,10 @@ function submitCreate() {
             voice_config: {
                 voice: data.voice === '' ? null : data.voice,
                 instructions: instructions === '' ? null : instructions,
+                // Explicit source choice (Local VoxCPM2 vs Paid ElevenLabs);
+                // null = the configured default provider.
+                provider: data.voiceProvider ?? null,
+                speed: Number(data.speed) || 1.0,
             },
         }))
         .post(route('characters.store', props.project.id), {
@@ -420,12 +443,16 @@ if (props.referenceJobActive) {
                 />
                 <CharacterVoicePicker
                     v-model:voice="createForm.voice"
+                    v-model:provider="createForm.voiceProvider"
                     v-model:style="createForm.style"
+                    v-model:speed="createForm.speed"
                     :project-id="project.id"
                     :voice-groups="voiceGroups"
                     :style-presets="stylePresets"
                     :default-voice="defaultVoice"
                     :catalog-provider="voiceCatalogProvider"
+                    :local-voices="localVoiceVoices"
+                    :local-voice-available="true"
                 />
                 <p
                     v-if="createForm.errors['voice_config.instructions'] || createForm.errors.voice_config"
@@ -522,6 +549,10 @@ if (props.referenceJobActive) {
                                 </dt>
                                 <dd class="font-medium text-gray-900">
                                     {{ characterVoiceLabel(character) }}
+                                    <ProviderBadge
+                                        :info="voiceProviderInfo"
+                                        class="ml-1 align-middle"
+                                    />
                                 </dd>
                             </div>
                             <div class="flex gap-2">
@@ -540,6 +571,7 @@ if (props.referenceJobActive) {
                             :project-id="project.id"
                             :voice="character.voice_config?.voice ?? ''"
                             :style="detectStylePreset(character.voice_config?.instructions)"
+                            :speed="character.voice_config?.speed ?? 1.0"
                             :voice-groups="voiceGroups"
                             :style-presets="stylePresets"
                             :default-voice="defaultVoice"
@@ -584,9 +616,10 @@ if (props.referenceJobActive) {
                                 </div>
                                 <p
                                     v-if="!character.has_reference_image"
-                                    class="mt-2 text-xs italic text-gray-400"
+                                    class="mt-2 flex flex-wrap items-center gap-2 text-xs italic text-gray-400"
                                 >
-                                    Generate one to keep this character consistent across scenes (best effort).
+                                    <ProviderBadge :info="imageProviderInfo" />
+                                    <span>Generate one to keep this character consistent across scenes (best effort).</span>
                                 </p>
                             </CollapsibleSection>
                         </div>

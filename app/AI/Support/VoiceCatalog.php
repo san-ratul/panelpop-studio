@@ -3,6 +3,8 @@
 namespace App\AI\Support;
 
 use App\Models\ElevenLabsVoice;
+use App\Models\User;
+use App\Models\VoiceProfile;
 
 /**
  * UI catalog for the documented OpenAI createSpeech built-in voices
@@ -114,7 +116,38 @@ final class VoiceCatalog
      *
      * @return list<array{label: string, options: list<array{value: string, label: string}>}>
      */
-    public static function voiceGroups(?string $provider = null): array
+    public static function voiceGroups(?string $provider = null, ?User $user = null): array
+    {
+        $groups = self::baseVoiceGroups($provider);
+
+        if ($user !== null) {
+            $profiles = VoiceProfile::query()
+                ->where('user_id', $user->id)
+                ->orderBy('name')
+                ->get(['id', 'name', 'kind']);
+
+            if ($profiles->isNotEmpty()) {
+                $custom = [];
+
+                foreach ($profiles as $profile) {
+                    $custom[] = [
+                        'value' => 'profile:'.$profile->id,
+                        'label' => sprintf('%s (custom %s voice, your library)', $profile->name, $profile->kind),
+                    ];
+                }
+
+                $groups[] = [
+                    'group' => 'custom',
+                    'label' => 'Your custom voices',
+                    'voices' => $custom,
+                ];
+            }
+        }
+
+        return $groups;
+    }
+
+    private static function baseVoiceGroups(?string $provider): array
     {
         $provider ??= (string) config('ai.env.tts.provider');
 

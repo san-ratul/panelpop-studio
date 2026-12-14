@@ -5,11 +5,14 @@ namespace App\Http\Controllers;
 use App\AI\Exceptions\ProviderException;
 use App\AI\Support\VoiceCatalog;
 use App\Enums\GenerationJobType;
+use App\Enums\ProviderCapability;
 use App\Http\Controllers\Support\GenerationJobPresenter;
+use App\Http\Controllers\Support\GenerationProviderPresenter;
 use App\Http\Requests\CharacterRequest;
 use App\Models\Character;
 use App\Models\ElevenLabsVoice;
 use App\Models\Project;
+use App\Models\VoiceProfile;
 use App\Services\AgeVoiceResolver;
 use App\Services\GenerationJobGuard;
 use App\Services\VoicePreviewService;
@@ -40,10 +43,12 @@ class CharacterController extends Controller
             ),
             'referenceJobs' => $referenceJobs,
             'referenceJobActive' => GenerationJobPresenter::hasActive($referenceJobs),
-            'voiceGroups' => VoiceCatalog::voiceGroups(),
+            'voiceGroups' => VoiceCatalog::voiceGroups(self::ttsProvider(), $project->user),
             'stylePresets' => VoiceCatalog::stylePresets(),
             'defaultVoice' => VoiceCatalog::defaultVoice(),
             'voiceCatalogProvider' => self::ttsProvider(),
+            'localVoiceVoices' => $this->localVoiceOptions($project->user),
+            'imageProviderInfo' => GenerationProviderPresenter::present($project, [ProviderCapability::Image])['image'] ?? null,
         ]);
     }
 
@@ -64,12 +69,14 @@ class CharacterController extends Controller
         return Inertia::render('Characters/Edit', [
             'project' => ProjectController::present($project),
             'character' => self::present($character),
-            'voiceGroups' => VoiceCatalog::voiceGroups(),
+            'voiceGroups' => VoiceCatalog::voiceGroups(self::ttsProvider(), $project->user),
             'stylePresets' => VoiceCatalog::stylePresets(),
             'defaultVoice' => VoiceCatalog::defaultVoice(),
             'voiceHonestyNote' => VoiceCatalog::honestyNote(),
             'ageSuggestion' => AgeVoiceResolver::suggest($character->age_years, $character->gender),
             'voiceCatalogProvider' => self::ttsProvider(),
+            'localVoiceVoices' => $this->localVoiceOptions($character->project->user),
+            'imageProviderInfo' => GenerationProviderPresenter::present($character->project, [ProviderCapability::Image])['image'] ?? null,
         ]);
     }
 
@@ -161,10 +168,16 @@ class CharacterController extends Controller
         $data = $request->validate([
             'voice' => ['nullable', 'string', 'max:120'],
             'style' => ['nullable', 'string', 'max:40'],
+            'speed' => ['nullable', 'numeric', 'min:0.25', 'max:4.0'],
         ]);
 
         try {
-            $preview = $this->voicePreview->preview($project, $data['voice'] ?? null, $data['style'] ?? null);
+            $preview = $this->voicePreview->preview(
+                $project,
+                $data['voice'] ?? null,
+                $data['style'] ?? null,
+                isset($data['speed']) ? (float) $data['speed'] : null,
+            );
         } catch (ProviderException $exception) {
             throw ValidationException::withMessages([
                 'preview' => sprintf('Voice preview failed: %s', $exception->getMessage()),
@@ -210,6 +223,54 @@ class CharacterController extends Controller
     private static function ttsProvider(): string
     {
         return (string) config('ai.env.tts.provider');
+    }
+
+    /**
+     * The user's LOCAL voices for the picker's "Local (VoxCPM2)" tab:
+     * the built-in default narrator, the shared PRESET voices (male /
+     * female / child — system reference samples), and the user's cloned
+     * voice profiles. Available regardless of the configured default TTS
+     * provider.
+     *
+     * @return list<array{value: string, label: string, kind: string}>
+     */
+    private function localVoiceOptions($user): array
+    {
+        $options = [
+            [
+                'value' => '',
+                'label' => 'Default narrator (built-in local voice)',
+                'kind' => 'default',
+            ],
+        ];
+
+        foreach ((array) config('local_ai.voxcpm2.presets', []) as $slug => $preset) {
+            $options[] = [
+                'value' => 'preset:'.$slug,
+                'label' => sprintf('%s (preset)', $preset['label'] ?? $slug),
+                'kind' => 'preset',
+            ];
+        }
+
+        if ($user === null) {
+            return $options;
+        }
+
+        $profiles = VoiceProfile::query()
+            ->where('user_id', $user->id)
+            ->where('provider', 'voxcpm2')
+            ->orderBy('name')
+            ->get(['id', 'name', 'kind']);
+
+        foreach ($profiles as $profile) {
+            $options[] = [
+                'value' => 'profile:'.$profile->id,
+                'label' => sprintf('%s (%s)', $profile->name, $profile->kind === VoiceProfile::KIND_CLONED ? 'cloned' : 'saved'),
+                'kind' => $profile->kind,
+            ];
+        }
+
+        return $options;
     }
 
     private static function resolvedVoiceLabel(?string $voice): ?string

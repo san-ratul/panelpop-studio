@@ -47,6 +47,10 @@ const props = defineProps({
         type: String,
         default: '',
     },
+    localVoiceVoices: {
+        type: Array,
+        default: () => [],
+    },
 });
 
 const page = usePage();
@@ -82,8 +86,10 @@ const form = useForm({
     description: props.character.description,
     consistency_notes: props.character.consistency_notes ?? '',
     voice: props.character.voice_config?.voice ?? '',
+    voiceProvider: props.character.voice_config?.provider ?? null,
     style: detectStylePreset(savedInstructions),
     instructions: savedInstructions,
+    speed: props.character.voice_config?.speed ?? 1.0,
 });
 
 // Explicit age + gender metadata drive the voice suggestion (never inferred
@@ -135,6 +141,11 @@ function submit() {
             voice_config: {
                 voice: data.voice === '' ? null : data.voice,
                 instructions: instructions === '' ? null : instructions,
+                // Explicit source choice (Local VoxCPM2 vs Paid ElevenLabs);
+                // null = the configured default provider.
+                provider: data.voiceProvider ?? null,
+                // Speaking speed (multiplier; the adapter clamps per provider).
+                speed: Number(data.speed) || 1.0,
                 // Provider-specific delivery params preserved from the
                 // saved config (Replicate/MiniMax emotion + pitch).
                 emotion: props.character.voice_config?.emotion ?? null,
@@ -243,12 +254,16 @@ function submit() {
                     </p>
                     <CharacterVoicePicker
                         v-model:voice="form.voice"
+                        v-model:provider="form.voiceProvider"
                         v-model:style="form.style"
+                        v-model:speed="form.speed"
                         :project-id="project.id"
                         :voice-groups="voiceGroups"
                         :style-presets="stylePresets"
                         :default-voice="defaultVoice"
                         :catalog-provider="voiceCatalogProvider"
+                        :local-voices="localVoiceVoices"
+                        :local-voice-available="true"
                         :initial-voice-label="character.voice_label ?? ''"
                     />
                     <FieldError :error="form.errors['voice_config.voice'] || form.errors['voice_config.instructions'] || form.errors.voice_config" />

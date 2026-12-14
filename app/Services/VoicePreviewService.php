@@ -11,6 +11,8 @@ use App\AI\Support\VoiceCatalog;
 use App\Enums\ProviderCapability;
 use App\Enums\ProviderOperation;
 use App\Models\Project;
+use App\Models\VoiceProfile;
+use App\Services\Voices\VoiceProfileResolver;
 
 /**
  * Character voice preview: synthesizes a short fixed sample line with the
@@ -40,10 +42,8 @@ final class VoicePreviewService
      *
      * @throws ProviderException on provider failure
      */
-    public function preview(Project $project, ?string $voice, ?string $stylePreset): array
+    public function preview(Project $project, ?string $voice, ?string $stylePreset, ?float $speed = null): array
     {
-        $resolved = $this->manager->resolve(ProviderCapability::Tts, $project);
-
         $instructions = $this->instructionsFor($stylePreset);
 
         $voiceConfig = [];
@@ -51,6 +51,21 @@ final class VoicePreviewService
         if (is_string($voice) && trim($voice) !== '') {
             $voiceConfig['voice'] = trim($voice);
         }
+
+        if ($speed !== null && is_finite($speed) && $speed > 0) {
+            $voiceConfig['speed'] = $speed;
+        }
+
+        // Local preset / profile reference or explicit source choice:
+        // resolve the provider the SAME way generation does so the preview
+        // always matches what the dialogue will sound like.
+        $voiceConfig = $this->expandVoiceReference($voiceConfig, $project);
+
+        $providerSlug = is_string($voiceConfig['provider'] ?? null) ? $voiceConfig['provider'] : null;
+
+        $resolved = $providerSlug !== null
+            ? $this->manager->resolveExplicit($providerSlug, ProviderCapability::Tts, $project)
+            : $this->manager->resolve(ProviderCapability::Tts, $project);
 
         if ($instructions !== null && $instructions !== '') {
             $voiceConfig['instructions'] = $instructions;
@@ -88,6 +103,40 @@ final class VoicePreviewService
      * Resolves the instruction string for a style preset value. Unknown or
      * "natural" presets produce no instructions.
      */
+    /**
+     * Expands preset/profile voice references and the explicit source
+     * choice into the config the TTS adapter consumes — mirrors the
+     * generation job's withVoiceProfile() so previews are honest.
+     */
+    private function expandVoiceReference(array $voiceConfig, Project $project): array
+    {
+        $voice = $voiceConfig['voice'] ?? null;
+
+        if (is_string($voice) && preg_match('/^profile:(\d+)$/', $voice, $matches) === 1) {
+            $profile = VoiceProfile::query()
+                ->where('user_id', $project->user_id)
+                ->find((int) $matches[1]);
+
+            if ($profile !== null) {
+                unset($voiceConfig['voice']);
+                $voiceConfig = array_merge($voiceConfig, app(VoiceProfileResolver::class)->resolveForConfig($profile, 'voxcpm2'));
+                // The expanded reference conditions the LOCAL model — the
+                // preview must synthesize with the same provider.
+                $voiceConfig['provider'] = $profile->provider === 'voxcpm2' ? 'voxcpm2' : ($voiceConfig['provider'] ?? null);
+            }
+        } elseif (is_string($voice) && str_starts_with($voice, 'preset:')) {
+            $preset = app(VoiceProfileResolver::class)->resolvePresetForConfig($voice);
+
+            if ($preset !== null) {
+                unset($voiceConfig['voice']);
+                $voiceConfig = array_merge($voiceConfig, $preset);
+                $voiceConfig['provider'] = 'voxcpm2';
+            }
+        }
+
+        return $voiceConfig;
+    }
+
     private function instructionsFor(?string $stylePreset): ?string
     {
         if (! is_string($stylePreset) || $stylePreset === '' || $stylePreset === 'natural' || $stylePreset === 'custom') {

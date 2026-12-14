@@ -38,13 +38,25 @@ class CharacterVoiceConfig implements ValidationRule
             return;
         }
 
-        $allowedKeys = ['voice', 'instructions', 'speed', 'emotion', 'pitch'];
+        $allowedKeys = ['voice', 'instructions', 'speed', 'emotion', 'pitch', 'voice_profile_id', 'provider'];
         $unknown = array_diff(array_keys($value), $allowedKeys);
 
         if ($unknown !== []) {
             $fail('The :attribute contains unsupported keys: '.implode(', ', $unknown).'.');
 
             return;
+        }
+
+        // Explicit per-character source choice (Local vs Paid): when set,
+        // synthesis resolves THIS provider instead of the configured default.
+        if (array_key_exists('provider', $value) && $value['provider'] !== null
+            && (! is_string($value['provider']) || ! in_array($value['provider'], ['voxcpm2', 'elevenlabs'], true))) {
+            $fail('The :attribute.provider must be "voxcpm2" (local) or "elevenlabs" (paid).');
+        }
+
+        if (array_key_exists('voice_profile_id', $value) && $value['voice_profile_id'] !== null
+            && (! is_int($value['voice_profile_id']) || $value['voice_profile_id'] < 1)) {
+            $fail('The :attribute.voice_profile_id must be a saved voice profile id.');
         }
 
         if (array_key_exists('voice', $value) && $value['voice'] !== null

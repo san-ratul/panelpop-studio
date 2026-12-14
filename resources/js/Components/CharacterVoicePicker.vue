@@ -61,6 +61,16 @@ const props = defineProps({
         type: String,
         default: '',
     },
+    /** The user's LOCAL voices (cloned profiles + default narrator). */
+    localVoices: {
+        type: Array,
+        default: () => [],
+    },
+    /** Whether local (VoxCPM2) synthesis is available on this machine. */
+    localVoiceAvailable: {
+        type: Boolean,
+        default: false,
+    },
 });
 
 const voice = defineModel('voice', {
@@ -68,10 +78,39 @@ const voice = defineModel('voice', {
     default: '',
 });
 
+/**
+ * Explicit voice SOURCE per selection: 'voxcpm2' (local) or 'elevenlabs'
+ * (paid cloud) — null = the configured default provider. The parent stores
+ * it in voice_config.provider; the synthesis job resolves the provider
+ * per selection instead of the global default.
+ */
+const voiceProvider = defineModel('provider', {
+    type: String,
+    default: null,
+});
+
 const style = defineModel('style', {
     type: String,
     default: 'natural',
 });
+
+/**
+ * Speaking-speed multiplier stored on the character (voice_config.speed).
+ * Local VoxCPM2 applies it as a pitch-preserving time stretch toward
+ * (natural anchor × speed); cloud providers map it to their native speed
+ * controls. The options come from the shared SPEED list.
+ */
+const speed = defineModel('speed', {
+    type: [Number, String],
+    default: 1.0,
+});
+
+const SPEED_OPTIONS = [
+    { value: 0.9, label: 'Relaxed (0.9x)' },
+    { value: 1.0, label: 'Normal (1.0x)' },
+    { value: 1.1, label: 'Natural/Fast (1.1x)' },
+    { value: 1.2, label: 'Fast (1.2x)' },
+];
 
 const page = usePage();
 
@@ -91,6 +130,56 @@ const pickerOpen = ref(false);
 
 function handleVoiceSelected(item) {
     selectedVoiceLabel.value = item.name;
+    // Selection source → explicit synthesis provider (null = global default).
+    voiceProvider.value = source.value === 'local' ? 'voxcpm2' : null;
+    pickerOpen.value = false;
+}
+
+// Local voices are grouped by category (Male / Female / Child Boy / Child
+// Girl) so a preset can be compared before it is assigned.
+const localVoiceGroups = computed(() => {
+    const groups = [
+        { key: 'default', label: 'Default narrator' },
+        { key: 'male', label: 'Adult Male' },
+        { key: 'female', label: 'Adult Female' },
+        { key: 'child-boy', label: 'Child Boy' },
+        { key: 'child-girl', label: 'Child Girl' },
+        { key: 'cloned', label: 'Your cloned voices' },
+        { key: 'preset-profile', label: 'Your saved voices' },
+        { key: 'other', label: 'Other local voices' },
+    ];
+
+    const byKey = new Map();
+
+    for (const option of props.localVoices) {
+        const key = option.group ?? option.kind ?? 'other';
+
+        if (! byKey.has(key)) {
+            byKey.set(key, []);
+        }
+
+        byKey.get(key).push(option);
+    }
+
+    return groups
+        .filter((group) => byKey.has(group.key))
+        .map((group) => ({ ...group, options: byKey.get(group.key) }));
+});
+
+// Source toggle inside the picker modal: paid cloud catalog (ElevenLabs)
+// or local voices (VoxCPM2: default narrator + the user's cloned profiles).
+const source = ref('catalog');
+
+const localVoiceOptions = computed(() => {
+    const options = props.localVoices.map((voice) => ({ ...voice }));
+
+    return options;
+});
+
+function selectLocalVoice(option) {
+    voice.value = option.value;
+    voiceProvider.value = 'voxcpm2';
+    selectedVoiceLabel.value = option.label;
     pickerOpen.value = false;
 }
 
@@ -117,32 +206,7 @@ const previewButtonLabel = computed(() => {
     return previewState.value === 'playing' ? 'Stop preview' : 'Preview selected voice';
 });
 
-function readCsrfToken() {
-    const match = document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]*)/);
-
-    return match ? decodeURIComponent(match[1]) : '';
-}
-
-async function extractPreviewError(response) {
-    try {
-        const payload = await response.json();
-        const previewErrors = payload?.errors?.preview;
-
-        if (Array.isArray(previewErrors) && previewErrors.length > 0 && previewErrors[0] !== '') {
-            return previewErrors[0];
-        }
-
-        if (typeof payload?.message === 'string' && payload.message !== '') {
-            return payload.message;
-        }
-    } catch {
-        // Body was not JSON — fall through to the generic status message.
-    }
-
-    return `Voice preview failed (HTTP ${response.status}).`;
-}
-
-/** Stops playback and releases the current blob URL. */
+/** Stops playback and clears the streaming source. */
 function releasePlayback() {
     const player = audioPlayer.value;
 
@@ -152,10 +216,7 @@ function releasePlayback() {
         player.load();
     }
 
-    if (audioUrl !== null) {
-        URL.revokeObjectURL(audioUrl);
-        audioUrl = null;
-    }
+    audioUrl = null;
 
     previewState.value = 'idle';
 }
@@ -177,70 +238,40 @@ async function startPreview() {
         return;
     }
 
-    if (abortController !== null) {
-        abortController.abort();
-    }
-
     releasePlayback();
     previewError.value = '';
     previewState.value = 'loading';
 
-    const controller = new AbortController();
-    abortController = controller;
-
     try {
-        const response = await fetch(route('characters.preview-voice', props.projectId), {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json, audio/*',
-                'X-Requested-With': 'XMLHttpRequest',
-                'X-XSRF-TOKEN': readCsrfToken(),
-            },
-            body: JSON.stringify({
-                voice: voice.value === '' ? null : voice.value,
-                style: style.value === '' ? 'natural' : style.value,
-            }),
-            signal: controller.signal,
+        // Stream the preview through a direct GET URL: the <audio> element
+        // handles buffering/decoding natively (no blob layer), the session
+        // cookie authenticates, and identical selections are served from
+        // the provider's content-addressed cache.
+        const url = route('characters.preview-voice.stream', props.projectId);
+        const query = new URLSearchParams({
+            voice: voice.value ?? '',
+            style: style.value === '' ? 'natural' : style.value,
+            speed: String(speed.value ?? 1.0),
         });
 
-        if (! response.ok) {
-            if (abortController === controller) {
-                previewError.value = await extractPreviewError(response);
-                previewState.value = 'idle';
-            }
-
-            return;
-        }
-
-        const blob = await response.blob();
-
-        if (abortController !== controller) {
-            return;
-        }
-
-        audioUrl = URL.createObjectURL(blob);
+        audioUrl = `${url}?${query.toString()}`;
         audioPlayer.value.src = audioUrl;
         await audioPlayer.value.play();
 
-        if (abortController === controller) {
-            previewState.value = 'playing';
-        }
+        previewState.value = 'playing';
     } catch (error) {
-        if (abortController !== controller) {
-            return;
-        }
-
         previewState.value = 'idle';
 
-        if (error?.name !== 'AbortError') {
+        if (error?.name !== 'AbortError' && error?.name !== 'NotAllowedError') {
             previewError.value = GENERIC_PREVIEW_ERROR;
+        } else if (error?.name === 'NotAllowedError') {
+            previewError.value = 'The browser blocked audio playback — interact with the page and try again.';
         }
     }
 }
 
-// A changed voice or style invalidates the current/running preview.
-watch([style], () => {
+// A changed voice, style or speed invalidates the current/running preview.
+watch([style, speed], () => {
     if (abortController !== null) {
         abortController.abort();
         abortController = null;
@@ -299,33 +330,126 @@ onBeforeUnmount(() => {
                 max-width="max-w-5xl"
                 @close="pickerOpen = false"
             >
+                <div class="mb-3 flex gap-2">
+                    <button
+                        type="button"
+                        :class="[
+                            'rounded-full px-4 py-1.5 text-sm font-medium transition',
+                            source === 'catalog'
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-gray-100 text-gray-700 hover:bg-gray-200',
+                        ]"
+                        @click="source = 'catalog'"
+                    >
+                        Paid cloud voices (ElevenLabs)
+                    </button>
+                    <button
+                        type="button"
+                        :class="[
+                            'rounded-full px-4 py-1.5 text-sm font-medium transition',
+                            source === 'local'
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-gray-100 text-gray-700 hover:bg-gray-200',
+                        ]"
+                        @click="source = 'local'"
+                    >
+                        Local voices (VoxCPM2 — free)
+                    </button>
+                </div>
+
                 <VoicePickerGrid
+                    v-if="source === 'catalog'"
                     v-model="voice"
                     @select="handleVoiceSelected"
                 />
+
+                <div v-else class="space-y-2">
+                    <p
+                        v-if="!localVoiceAvailable"
+                        class="rounded bg-amber-50 p-3 text-xs text-amber-800 dark:bg-amber-900/20 dark:text-amber-200"
+                    >
+                        Local VoxCPM2 synthesis is available but the local service must be running when voices are generated
+                        (see Settings → Local AI service health). Selecting a local voice stores it per character —
+                        synthesis resolves the local provider for that character.
+                    </p>
+                    <p
+                        v-if="localVoiceOptions.length === 0"
+                        class="text-sm text-gray-500"
+                    >
+                        No local voices yet. Create cloned voices in the Voice Studio (Voice Studio → Create Voice),
+                        or use the built-in default narrator below.
+                    </p>
+                    <div
+                        v-for="group in localVoiceGroups"
+                        :key="group.key"
+                    >
+                        <p class="mt-2 mb-1 text-xs font-semibold uppercase tracking-wide text-gray-400">
+                            {{ group.label }}
+                        </p>
+                        <ul class="grid gap-2 md:grid-cols-2">
+                            <li
+                                v-for="option in group.options"
+                                :key="option.value"
+                            >
+                                <button
+                                    type="button"
+                                    :class="[
+                                        'flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-sm transition',
+                                        voice === option.value && voiceProvider === 'voxcpm2'
+                                            ? 'border-emerald-600 bg-emerald-50'
+                                            : 'border-gray-200 bg-white hover:bg-gray-50',
+                                    ]"
+                                    @click="selectLocalVoice(option)"
+                                >
+                                    <span class="font-medium text-gray-800">{{ option.label }}</span>
+                                    <span
+                                        v-if="voice === option.value && voiceProvider === 'voxcpm2'"
+                                        class="text-xs font-semibold text-emerald-700"
+                                    >Selected</span>
+                                </button>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
             </ModalDialog>
-            <SelectInput
-                :id="`${uid}-style`"
-                v-model="style"
-                label="Voice style"
-                :description="catalogProvider === 'elevenlabs'
-                    ? 'Delivery presets are recorded on the character; the ElevenLabs voice itself carries the performance — preview to confirm.'
-                    : ''"
-            >
-                <option
-                    v-for="preset in stylePresets"
-                    :key="preset.value"
-                    :value="preset.value"
+            <div class="grid gap-3 sm:grid-cols-2">
+                <SelectInput
+                    :id="`${uid}-style`"
+                    v-model="style"
+                    label="Voice style"
+                    :description="catalogProvider === 'elevenlabs'
+                        ? 'Delivery presets are recorded on the character; the ElevenLabs voice itself carries the performance — preview to confirm.'
+                        : ''"
                 >
-                    {{ preset.label }}
-                </option>
-                <option
-                    v-if="style === 'custom'"
-                    value="custom"
+                    <option
+                        v-for="preset in stylePresets"
+                        :key="preset.value"
+                        :value="preset.value"
+                    >
+                        {{ preset.label }}
+                    </option>
+                    <option
+                        v-if="style === 'custom'"
+                        value="custom"
+                    >
+                        Custom (saved instructions kept)
+                    </option>
+                </SelectInput>
+                <SelectInput
+                    :id="`${uid}-speed`"
+                    v-model="speed"
+                    label="Speaking speed"
+                    description="Local voices stretch toward the target pace with pitch preserved; cloud providers map it to their native speed control."
                 >
-                    Custom (saved instructions kept)
-                </option>
-            </SelectInput>
+                    <option
+                        v-for="option in SPEED_OPTIONS"
+                        :key="option.value"
+                        :value="option.value"
+                    >
+                        {{ option.label }}
+                    </option>
+                </SelectInput>
+            </div>
         </div>
         <div
             v-if="!previewOnly && !usesCatalog"
@@ -370,6 +494,19 @@ onBeforeUnmount(() => {
                     value="custom"
                 >
                     Custom (saved instructions kept)
+                </option>
+            </SelectInput>
+            <SelectInput
+                :id="`${uid}-speed`"
+                v-model="speed"
+                label="Speaking speed"
+            >
+                <option
+                    v-for="option in SPEED_OPTIONS"
+                    :key="option.value"
+                    :value="option.value"
+                >
+                    {{ option.label }}
                 </option>
             </SelectInput>
         </div>

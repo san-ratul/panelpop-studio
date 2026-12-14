@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\AI\Exceptions\ProviderException;
+use App\AI\LipSync\LipSyncStaleMarker;
 use App\AI\ProviderCallContext;
 use App\AI\ProviderGateway;
 use App\AI\ProviderManager;
@@ -18,7 +19,9 @@ use App\Models\GenerationJob;
 use App\Models\Project;
 use App\Models\Scene;
 use App\Models\Video;
+use App\Models\VoiceProfile;
 use App\Services\VoiceAudioPersister;
+use App\Services\Voices\VoiceProfileResolver;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -205,7 +208,14 @@ final class GenerateVoiceJob implements ShouldQueue
         try {
             $voiceConfig = $this->voiceConfigFor($isNarration, $video, $scene, $line);
 
-            $resolved = $manager->resolve(ProviderCapability::Tts, $project);
+            // Per-selection provider (Local vs Paid): when the voice choice
+            // explicitly names a provider, synthesize with THAT provider —
+            // otherwise the configured default.
+            $requestedProvider = is_string($voiceConfig['provider'] ?? null) ? $voiceConfig['provider'] : null;
+
+            $resolved = $requestedProvider !== null
+                ? $manager->resolveExplicit($requestedProvider, ProviderCapability::Tts, $project)
+                : $manager->resolve(ProviderCapability::Tts, $project);
 
             $result = $gateway->call(
                 $resolved,
@@ -226,6 +236,15 @@ final class GenerateVoiceJob implements ShouldQueue
             $asset = $isNarration
                 ? $persister->persistNarration($scene, $result, $job, $resolved->provider, $resolved->model)
                 : $persister->persistDialogueLine($line, $result, $job, $resolved->provider, $resolved->model);
+
+            // Stale lip sync (Part 9): regenerated dialogue/narration audio
+            // invalidates an existing lip-sync result for this scene. The
+            // result is marked STALE (kept, never silently discarded) so the
+            // UI offers regeneration.
+            app(LipSyncStaleMarker::class)->markStale(
+                $scene,
+                sprintf('%s audio regenerated (voice job #%d)', $isNarration ? 'Narration' : 'Dialogue', $job->id),
+            );
 
             $job->update([
                 'status' => GenerationJobStatus::Succeeded,
@@ -265,7 +284,7 @@ final class GenerateVoiceJob implements ShouldQueue
                 $config['instructions'] = trim($scene->narration_voice_instructions);
             }
 
-            return $config;
+            return $this->withVoiceProfile($config, $video->project->user);
         }
 
         $characterConfig = (array) ($line?->character?->voice_config ?? []);
@@ -280,7 +299,70 @@ final class GenerateVoiceJob implements ShouldQueue
             $config['instructions'] = trim($line->voice_instructions);
         }
 
-        return $config;
+        return $this->withVoiceProfile($config, $video->project->user);
+    }
+
+    /**
+     * Custom (cloned/preset) voice profiles: when the config references a
+     * voice_profile_id, the profile's provider-specific data (VoxCPM2
+     * reference audio / ElevenLabs voice id) is merged into the config the
+     * adapter consumes. The profile must belong to the project owner.
+     */
+    private function withVoiceProfile(array $config, $user): array
+    {
+        $profileId = $config['voice_profile_id'] ?? null;
+
+        // Picker-style reference: voice = "profile:{id}" (custom voices in
+        // the character voice picker reference the user's VoiceProfile).
+        if ($profileId === null && isset($config['voice']) && is_string($config['voice'])
+            && preg_match('/^profile:(\d+)$/', $config['voice'], $matches) === 1) {
+            $profileId = (int) $matches[1];
+            unset($config['voice']);
+        }
+
+        // Local PRESET voices: voice = "preset:{slug}" (shared system
+        // reference samples from config/local_ai.php — no profile row).
+        if ($profileId === null && isset($config['voice']) && is_string($config['voice'])
+            && str_starts_with($config['voice'], 'preset:')) {
+            $preset = app(VoiceProfileResolver::class)->resolvePresetForConfig($config['voice']);
+
+            if ($preset !== null) {
+                unset($config['voice']);
+
+                return array_merge($config, $preset);
+            }
+        }
+
+        // Target provider: an explicit per-selection choice beats the
+        // configured default.
+        $providerSlug = is_string($config['provider'] ?? null) ? $config['provider'] : null;
+
+        if ($providerSlug === null) {
+            try {
+                $providerSlug = app(ProviderManager::class)
+                    ->configuredProviderSlug(ProviderCapability::Tts);
+            } catch (Throwable) {
+                return $config;
+            }
+        }
+
+        if (! is_int($profileId) && ! ctype_digit((string) $profileId)) {
+            return $config;
+        }
+
+        $profile = VoiceProfile::query()
+            ->where('user_id', $user?->id)
+            ->find((int) $profileId);
+
+        if ($profile === null) {
+            return $config;
+        }
+
+        unset($config['reference_disk'], $config['reference_path'], $config['reference_text']);
+
+        $resolved = app(VoiceProfileResolver::class)->resolveForConfig($profile, (string) $providerSlug);
+
+        return array_merge($config, $resolved);
     }
 
     private function failJob(GenerationJob $job, Throwable $exception, Scene $scene, ?DialogueLine $line): void
