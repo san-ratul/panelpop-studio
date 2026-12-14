@@ -57,6 +57,11 @@ class Project extends Model
         return $this->hasMany(Asset::class);
     }
 
+    public function imagePrompts(): HasMany
+    {
+        return $this->hasMany(ImagePrompt::class);
+    }
+
     public function generationJobs(): HasMany
     {
         return $this->hasMany(GenerationJob::class);

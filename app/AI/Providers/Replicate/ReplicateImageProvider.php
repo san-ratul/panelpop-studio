@@ -3,11 +3,14 @@
 namespace App\AI\Providers\Replicate;
 
 use App\AI\Contracts\ConfigurableProvider;
+use App\AI\Contracts\GenerativeImageProvider;
+use App\AI\Contracts\ImageGenerationCapabilities;
 use App\AI\Contracts\ImageProvider;
 use App\AI\Exceptions\ProviderConfigurationException;
 use App\AI\Exceptions\ProviderRequestException;
 use App\AI\Http\ProviderHttpClient;
 use App\AI\Inputs\CharacterBrief;
+use App\AI\Inputs\ImageGenerationInput;
 use App\AI\Inputs\SceneBrief;
 use App\AI\Prompts\ImagePromptBuilder;
 use App\AI\ResolvedProvider;
@@ -41,7 +44,7 @@ use Illuminate\Support\Sleep;
  *   doc), so the bytes are downloaded immediately and persisted on the
  *   artifact disk.
  */
-final class ReplicateImageProvider implements ConfigurableProvider, ImageProvider
+final class ReplicateImageProvider implements ConfigurableProvider, GenerativeImageProvider, ImageProvider
 {
     private ?ResolvedProvider $resolved = null;
 
@@ -69,6 +72,73 @@ final class ReplicateImageProvider implements ConfigurableProvider, ImageProvide
             prompt: $promptOverride ?? $this->prompts->scenePrompt($scene, $characterReferences, referenceImagesAttached: false),
             kind: 'scene_image',
         );
+    }
+
+    /**
+     * Freeform Image-Generation-Studio generation: the prompt is sent
+     * verbatim; the aspect ratio is picked from the requested width/height
+     * (the model's documented enum: 1:1 | 16:9 | 9:16 | 4:3 | 3:4). No
+     * negative prompt, steps or guidance exist in this model's schema — the
+     * studio hides those controls (imageCapabilities below).
+     */
+    public function generateImage(ImageGenerationInput $input): ImageResult
+    {
+        $model = $this->model();
+        $format = $this->outputFormat();
+        $aspectRatio = $this->studioAspectRatio($input->width, $input->height);
+
+        $prediction = $this->createPrediction($input2 = [
+            'prompt' => $input->prompt,
+            'aspect_ratio' => $aspectRatio,
+            'output_format' => $format,
+        ]);
+
+        $prediction = $this->resolveTerminal($prediction);
+
+        $output = $prediction['output'] ?? null;
+        $url = null;
+
+        if (is_string($output) && $output !== '') {
+            $url = $output;
+        } elseif (is_array($output)) {
+            $first = array_values(array_filter($output, is_string(...)))[0] ?? null;
+            $url = is_string($first) && $first !== '' ? $first : null;
+        }
+
+        if ($url === null) {
+            throw new ProviderRequestException('The Replicate image prediction ended without an image output URL.');
+        }
+
+        return $this->resultFrom($url, $input->prompt, $input->kind, $model, $aspectRatio, $format, $input2);
+    }
+
+    public function imageCapabilities(): ImageGenerationCapabilities
+    {
+        return new ImageGenerationCapabilities(
+            negativePrompt: false,
+            steps: false,
+            guidance: false,
+            seed: false,
+            referenceImage: false,
+            denoisingStrength: false,
+            inpainting: false,
+            outpainting: false,
+            batch: false,
+            generationMode: 'text',
+            notes: 'Hosted flux-schnell tier: prompt + aspect ratio + output format. No negative prompt, steps, guidance or seed in the documented schema.',
+        );
+    }
+
+    /**
+     * Maps width/height to the model's documented aspect-ratio enum.
+     */
+    private function studioAspectRatio(int $width, int $height): string
+    {
+        if ($width === $height) {
+            return '1:1';
+        }
+
+        return $width > $height ? '16:9' : '9:16';
     }
 
     // ------------------------------------------------------------------

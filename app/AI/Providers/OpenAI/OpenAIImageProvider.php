@@ -3,11 +3,14 @@
 namespace App\AI\Providers\OpenAI;
 
 use App\AI\Contracts\ConfigurableProvider;
+use App\AI\Contracts\GenerativeImageProvider;
+use App\AI\Contracts\ImageGenerationCapabilities;
 use App\AI\Contracts\ImageProvider;
 use App\AI\Exceptions\ProviderConfigurationException;
 use App\AI\Exceptions\ProviderRequestException;
 use App\AI\Http\ProviderHttpClient;
 use App\AI\Inputs\CharacterBrief;
+use App\AI\Inputs\ImageGenerationInput;
 use App\AI\Inputs\SceneBrief;
 use App\AI\Prompts\ImagePromptBuilder;
 use App\AI\ResolvedProvider;
@@ -38,7 +41,7 @@ use Illuminate\Support\Facades\Storage;
  *   gpt-image-2.5-flare-2026-09-08); `gpt-image-2.5-sunburst` is the
  *   documented alternative optimised for edit precision.
  */
-final class OpenAIImageProvider implements ConfigurableProvider, ImageProvider
+final class OpenAIImageProvider implements ConfigurableProvider, GenerativeImageProvider, ImageProvider
 {
     private ?ResolvedProvider $resolved = null;
 
@@ -70,6 +73,73 @@ final class OpenAIImageProvider implements ConfigurableProvider, ImageProvider
             size: $this->setting('size_scene', '1024x1536'),
             references: $characterReferences,
         );
+    }
+
+    /**
+     * Freeform Image-Generation-Studio generation: prompt verbatim, optional
+     * single reference image through the documented images/edits endpoint,
+     * size snapped to the API's documented enum
+     * (1024x1024 | 1024x1536 | 1536x1024). The Images API has no negative
+     * prompt, steps, guidance or seed parameters — the studio hides those
+     * controls (imageCapabilities below).
+     */
+    public function generateImage(ImageGenerationInput $input): ImageResult
+    {
+        $references = [];
+
+        if (is_string($input->referenceDisk) && $input->referenceDisk !== ''
+            && is_string($input->referencePath) && $input->referencePath !== '') {
+            $references[] = new CharacterBrief(
+                name: 'reference',
+                description: '',
+                referenceDisk: $input->referenceDisk,
+                referencePath: $input->referencePath,
+            );
+        }
+
+        return $this->generate(
+            prompt: $input->prompt,
+            kind: $input->kind,
+            size: $this->snapSize($input->width, $input->height),
+            references: $references,
+        );
+    }
+
+    public function imageCapabilities(): ImageGenerationCapabilities
+    {
+        return new ImageGenerationCapabilities(
+            negativePrompt: false,
+            steps: false,
+            guidance: false,
+            seed: false,
+            referenceImage: true,
+            denoisingStrength: false,
+            inpainting: false,
+            outpainting: false,
+            batch: false,
+            minWidth: 1024,
+            maxWidth: 1536,
+            minHeight: 1024,
+            maxHeight: 1536,
+            generationMode: 'mixed',
+            notes: 'Hosted gpt-image tier: prompt + fixed size enum + reference image via images/edits. No negative prompt, steps, guidance or seed in the documented API.',
+        );
+    }
+
+    /**
+     * Snaps requested dimensions to the documented Images API size enum.
+     */
+    private function snapSize(int $width, int $height): string
+    {
+        if ($width > $height) {
+            return '1536x1024';
+        }
+
+        if ($height > $width) {
+            return '1024x1536';
+        }
+
+        return '1024x1024';
     }
 
     /**

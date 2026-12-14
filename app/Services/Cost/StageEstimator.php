@@ -48,7 +48,7 @@ final class StageEstimator
         return match ($type) {
             GenerationJobType::StoryGeneration => $this->text($project, (int) config('ai.openai.text.max_output_tokens_story')),
             GenerationJobType::ScenePlanning => $this->text($project, (int) config('ai.openai.text.max_output_tokens_plan')),
-            GenerationJobType::CharacterReference, GenerationJobType::SceneImage => $this->image($project),
+            GenerationJobType::CharacterReference, GenerationJobType::SceneImage, GenerationJobType::ImageStudio => $this->image($project),
             GenerationJobType::SceneVideo => $this->sceneVideo($project, $video),
             GenerationJobType::VoiceGeneration => $this->tts($project, $payload),
             // RenderVideoJob runs local FFmpeg (no provider bill) and the
