@@ -10,6 +10,8 @@ use App\Http\Controllers\CostAnalyticsController;
 use App\Http\Controllers\CostCallReportController;
 use App\Http\Controllers\CostEstimateController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\Editor\TimelineController;
+use App\Http\Controllers\ImageStudioController;
 use App\Http\Controllers\PasswordController;
 use App\Http\Controllers\PricingSimulationController;
 use App\Http\Controllers\ProjectAudioController;
@@ -18,11 +20,13 @@ use App\Http\Controllers\ProjectRenderController;
 use App\Http\Controllers\ProviderSettingsController;
 use App\Http\Controllers\SceneController;
 use App\Http\Controllers\SceneDialogueLineController;
+use App\Http\Controllers\SceneLipSyncController;
 use App\Http\Controllers\StoryboardController;
 use App\Http\Controllers\StoryController;
 use App\Http\Controllers\ToolLibraryController;
 use App\Http\Controllers\VideoController;
 use App\Http\Controllers\VoiceLibraryController;
+use App\Http\Controllers\VoiceStudioController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', fn () => redirect()->route('dashboard'));
@@ -74,6 +78,16 @@ Route::middleware('auth')->group(function () {
     // + shared-library page per request — driven by the UI in a loop.
     Route::get('/voices', [VoiceLibraryController::class, 'index'])->name('voices.index');
     Route::get('/voices/search', [VoiceLibraryController::class, 'search'])->name('voices.search');
+
+    // Voice Studio: custom voice library + cloning workflow.
+    Route::get('/voice-studio', [VoiceStudioController::class, 'index'])->name('voice-studio.index');
+    Route::post('/voice-studio/samples', [VoiceStudioController::class, 'storeSample'])->name('voice-studio.samples.store');
+    Route::delete('/voice-studio/samples/{voiceSample}', [VoiceStudioController::class, 'destroySample'])->name('voice-studio.samples.destroy');
+    Route::post('/voice-studio/profiles', [VoiceStudioController::class, 'storeProfile'])->name('voice-studio.profiles.store');
+    Route::patch('/voice-studio/profiles/{voiceProfile}', [VoiceStudioController::class, 'update'])->name('voice-studio.profiles.update');
+    Route::delete('/voice-studio/profiles/{voiceProfile}', [VoiceStudioController::class, 'destroy'])->name('voice-studio.profiles.destroy');
+    Route::get('/voice-studio/profiles/{voiceProfile}/preview', [VoiceStudioController::class, 'preview'])->name('voice-studio.profiles.preview');
+    Route::get('/voice-studio/presets/{slug}/preview', [VoiceStudioController::class, 'previewPreset'])->name('voice-studio.presets.preview');
     Route::post('/voices/sync', [VoiceLibraryController::class, 'sync'])->name('voices.sync');
     Route::post('/voices/sync/page', [VoiceLibraryController::class, 'syncPage'])->name('voices.sync-page');
     Route::get('/voices/{voice}/preview', [VoiceLibraryController::class, 'preview'])
@@ -114,8 +128,20 @@ Route::middleware('auth')->scopeBindings()->group(function () {
 
     // Characters are a project-level reusable library (shared across all
     // videos of the project).
+    // Image Generation Studio (freeform prompt-driven image workspace).
+    Route::get('/projects/{project}/studio', [ImageStudioController::class, 'show'])->name('studio.show');
+    Route::post('/projects/{project}/studio/generate', [ImageStudioController::class, 'generate'])->name('studio.generate');
+    Route::post('/projects/{project}/studio/prompts', [ImageStudioController::class, 'savePrompt'])->name('studio.prompts.store');
+    Route::delete('/projects/{project}/studio/prompts/{imagePrompt}', [ImageStudioController::class, 'destroyPrompt'])
+        ->withoutScopedBindings()->name('studio.prompts.destroy');
+    Route::delete('/projects/{project}/studio/assets/{asset}', [ImageStudioController::class, 'destroyAsset'])
+        ->withoutScopedBindings()->name('studio.assets.destroy');
+    Route::post('/projects/{project}/studio/assets/{asset}/use-as-reference', [ImageStudioController::class, 'useAsCharacterReference'])
+        ->withoutScopedBindings()->name('studio.assets.use-as-reference');
+
     Route::get('/projects/{project}/characters', [CharacterController::class, 'index'])->name('characters.index');
     Route::post('/projects/{project}/characters', [CharacterController::class, 'store'])->name('characters.store');
+    Route::get('/projects/{project}/characters/voice-preview', [CharacterController::class, 'previewVoice'])->name('characters.preview-voice.stream');
     Route::post('/projects/{project}/characters/voice-preview', [CharacterController::class, 'previewVoice'])->name('characters.preview-voice');
     Route::post('/projects/{project}/characters/{character}/generate-reference', [CharacterController::class, 'generateReference'])->name('characters.generate-reference');
     Route::get('/projects/{project}/characters/{character}/edit', [CharacterController::class, 'edit'])->name('characters.edit');
@@ -149,6 +175,13 @@ Route::middleware('auth')->scopeBindings()->group(function () {
     Route::post('/projects/{project}/videos/{video}/scenes/{scene}/generate-image', [SceneController::class, 'generateImage'])->name('scenes.generate-image');
     Route::patch('/projects/{project}/videos/{video}/scenes/{scene}', [SceneController::class, 'update'])->name('scenes.update');
     Route::delete('/projects/{project}/videos/{video}/scenes/{scene}', [SceneController::class, 'destroy'])->name('scenes.destroy');
+
+    // Video Editor (multi-track timeline editing).
+    Route::get('/projects/{project}/videos/{video}/editor', [TimelineController::class, 'show'])->name('editor.show');
+    Route::post('/projects/{project}/videos/{video}/scenes/{scene}/lipsync', [SceneLipSyncController::class, 'generate'])
+        ->withoutScopedBindings()->name('editor.lipsync.generate');
+    Route::patch('/projects/{project}/videos/{video}/editor/timeline', [TimelineController::class, 'update'])->name('editor.timeline.update');
+    Route::post('/projects/{project}/videos/{video}/editor/export', [TimelineController::class, 'export'])->name('editor.export');
 
     Route::get('/projects/{project}/videos/{video}/render', [ProjectRenderController::class, 'show'])->name('render.show');
     Route::post('/projects/{project}/videos/{video}/render', [ProjectRenderController::class, 'store'])->name('render.store');

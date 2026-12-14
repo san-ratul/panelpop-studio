@@ -5,6 +5,10 @@ namespace App\Providers;
 use App\AI\Cost\BudgetGuard;
 use App\AI\CredentialStore;
 use App\AI\Fakes\FakeProviderScenario;
+use App\AI\LipSync\LipSyncManager;
+use App\AI\LipSync\LipSyncProvider;
+use App\AI\LipSync\MuseTalkLipSyncAdapter;
+use App\AI\LocalAi\LocalAiClient;
 use App\AI\ProviderCallRecorder;
 use App\AI\ProviderGateway;
 use App\AI\ProviderManager;
@@ -14,6 +18,7 @@ use App\Models\GenerationJob;
 use App\Models\User;
 use App\Models\Video;
 use App\Observers\GenerationJobObserver;
+use App\Services\Gpu\GpuResourceManager;
 use App\Services\ProjectStatusService;
 use App\Services\Render\ProcessRunner;
 use App\Services\Render\RenderSettings;
@@ -36,6 +41,14 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(BudgetGuard::class);
         $this->app->singleton(ProviderGateway::class);
         $this->app->singleton(ProviderSettingsService::class);
+
+        // Local AI foundation: single HTTP client for the local helper
+        // services and one shared GPU resource manager (12 GB VRAM card).
+        $this->app->singleton(LocalAiClient::class);
+        $this->app->singleton(GpuResourceManager::class);
+        // Lip sync adapter (MuseTalk service; unavailable until installed).
+        $this->app->singleton(LipSyncProvider::class, MuseTalkLipSyncAdapter::class);
+        $this->app->singleton(LipSyncManager::class);
 
         // Phase 6 rendering: processes always run through the injectable
         // runner (tests stub it; production uses Symfony Process with

@@ -4,11 +4,14 @@ namespace App\Services;
 
 use App\Enums\GenerationJobStatus;
 use App\Enums\GenerationJobType;
+use App\Jobs\ExportTimelineJob;
 use App\Jobs\GenerateCharacterReferenceJob;
 use App\Jobs\GenerateFullVideoJob;
+use App\Jobs\GenerateLipSyncJob;
 use App\Jobs\GenerateSceneImageJob;
 use App\Jobs\GenerateSceneVideoJob;
 use App\Jobs\GenerateStoryJob;
+use App\Jobs\GenerateStudioImageJob;
 use App\Jobs\GenerateVoiceJob;
 use App\Jobs\PlanScenesJob;
 use App\Jobs\RenderVideoJob;
@@ -205,7 +208,7 @@ final class GenerationJobGuard
     /**
      * @param  array<string, mixed>  $payload
      */
-    private function queueJobFor(GenerationJobType $type, Project $project, GenerationJob $job, array $payload): object
+    public function queueJobFor(GenerationJobType $type, Project $project, GenerationJob $job, array $payload): object
     {
         return match ($type) {
             GenerationJobType::StoryGeneration => new GenerateStoryJob(
@@ -232,6 +235,11 @@ final class GenerationJobGuard
                     ? trim($payload['prompt_override'])
                     : null,
             ),
+            GenerationJobType::ImageStudio => new GenerateStudioImageJob(
+                $project->id,
+                $job->id,
+                $payload,
+            ),
             GenerationJobType::SceneVideo => new GenerateSceneVideoJob(
                 $project->id,
                 $job->id,
@@ -247,6 +255,8 @@ final class GenerationJobGuard
                 (bool) ($payload['force'] ?? false),
             ),
             GenerationJobType::VideoRender => new RenderVideoJob($project->id, $job->id, $job->video_id),
+            GenerationJobType::TimelineExport => new ExportTimelineJob($project->id, $job->id, $job->video_id),
+            GenerationJobType::LipSync => new GenerateLipSyncJob($project->id, $job->id, (int) ($payload['scene_id'] ?? 0), $job->video_id),
             GenerationJobType::FullVideoPipeline => new GenerateFullVideoJob(
                 $project->id,
                 $job->id,
