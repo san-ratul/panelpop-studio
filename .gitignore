@@ -34,3 +34,8 @@ Thumbs.db
 /.mcp.json
 /boost.json
 
+# Local AI helper services (local_ai/): generated artifacts and Python caches
+/local_ai/outputs/
+__pycache__/
+*.pyc
+
