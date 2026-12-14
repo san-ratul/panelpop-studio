@@ -5,6 +5,7 @@ import AppLayout from '@/Layouts/AppLayout.vue';
 import BaseButton from '@/Components/Form/BaseButton.vue';
 import CollapsibleSection from '@/Components/CollapsibleSection.vue';
 import FieldError from '@/Components/Form/FieldError.vue';
+import ProviderBadge from '@/Components/ProviderBadge.vue';
 import SelectInput from '@/Components/Form/SelectInput.vue';
 import TextArea from '@/Components/Form/TextArea.vue';
 import TextInput from '@/Components/Form/TextInput.vue';
@@ -50,6 +51,10 @@ const props = defineProps({
     silentMode: {
         type: Boolean,
         default: false,
+    },
+    videoProviderInfo: {
+        type: Object,
+        default: null,
     },
     ffmpegConfigured: {
         type: Boolean,
@@ -504,7 +509,8 @@ function startRender() {
             <div class="space-y-6">
                 <section class="rounded-xl border border-gray-200 bg-white p-5 shadow-xs">
                     <h2 class="text-base font-semibold text-gray-900">Start a render</h2>
-                    <p class="mt-2 text-sm text-gray-600">
+                    <p class="mt-2 flex flex-wrap items-center gap-2 text-sm text-gray-600">
+                        <ProviderBadge :info="videoProviderInfo" label="scene clips" />
                         Renders the storyboard scenes with Ken Burns motion, transitions and
                         {{ silentMode ? 'no audio track (silent mode)' : 'the narration/dialogue mix' }}
                         into a 1080×1920, 30 fps MP4. The output is validated before it is

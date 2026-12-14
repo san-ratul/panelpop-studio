@@ -14,6 +14,7 @@ use App\Enums\ProviderCapability;
 use App\Enums\StoryStatus;
 use App\Exceptions\DomainValidationException;
 use App\Http\Controllers\Support\GenerationJobPresenter;
+use App\Http\Controllers\Support\GenerationProviderPresenter;
 use App\Models\Project;
 use App\Models\Scene;
 use App\Models\Video;
@@ -54,6 +55,10 @@ class StoryboardController extends Controller
             ->all();
 
         $planJobs = GenerationJobPresenter::recent($video, GenerationJobType::ScenePlanning);
+
+        // Which provider/model will generate the scene images and clips —
+        // surfaced on every scene card so the user always sees what runs.
+        $generationProviders = $this->generationProvidersFor($video);
         $imageJobs = GenerationJobPresenter::recent($video, GenerationJobType::SceneImage);
         // Per-scene status display needs every recent scene-video job, not
         // just the last five (a video can animate dozens of scenes at once).
@@ -77,6 +82,7 @@ class StoryboardController extends Controller
                 $scenes
             )),
             'toleranceSeconds' => DurationValidator::TOLERANCE_SECONDS,
+            'generationProviders' => $generationProviders,
             'planJobs' => $planJobs,
             'planJobActive' => GenerationJobPresenter::hasActive($planJobs),
             'pipelineJobs' => $pipelineJobs,
@@ -395,6 +401,23 @@ class StoryboardController extends Controller
      *
      * @return array{video: float, voice: float, uncertain: bool}
      */
+    /**
+     * Provider/model that will generate each pipeline stage for this video,
+     * resolved through the standard precedence (project override → default
+     * settings → env). Never throws — an unconfigured stage is reported as
+     * unconfigured instead.
+     *
+     * @return array<string, ?array{provider: string, model: ?string, label: string, local: bool}>
+     */
+    private function generationProvidersFor(Video $video): array
+    {
+        return GenerationProviderPresenter::present($video, [
+            ProviderCapability::Text,
+            ProviderCapability::Image,
+            ProviderCapability::Video,
+        ]);
+    }
+
     private function fullVideoCostEstimate(Video $video, string $mode): array
     {
         $uncertain = false;

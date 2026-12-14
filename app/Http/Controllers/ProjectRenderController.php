@@ -7,8 +7,10 @@ use App\Enums\AssetType;
 use App\Enums\GenerationJobType;
 use App\Enums\PresentationMode;
 use App\Enums\ProjectStatus;
+use App\Enums\ProviderCapability;
 use App\Enums\VideoMetadataPlatform;
 use App\Http\Controllers\Support\GenerationJobPresenter;
+use App\Http\Controllers\Support\GenerationProviderPresenter;
 use App\Http\Requests\GenerateVideoMetadataRequest;
 use App\Http\Requests\SaveVideoMetadataRequest;
 use App\Models\Asset;
@@ -71,6 +73,7 @@ class ProjectRenderController extends Controller
             'subtitleAsset' => $assets->firstWhere('type', AssetType::Subtitle->value),
             'blockedAssets' => $this->licenceGate->blockMessages($project),
             'silentMode' => in_array($video->effectivePresentationMode(), [PresentationMode::Silent, PresentationMode::SpeechBubbles], true),
+            'videoProviderInfo' => GenerationProviderPresenter::present($video, [ProviderCapability::Video])['video'] ?? null,
             'ffmpegConfigured' => $this->binaryProbe->configured(),
             'canRender' => $this->canRender($project, $video),
             'videoMetadata' => $video->videoMetadata ? [

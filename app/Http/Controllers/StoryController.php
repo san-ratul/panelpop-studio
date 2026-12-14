@@ -4,8 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Enums\GenerationJobType;
 use App\Enums\ProjectStatus;
+use App\Enums\ProviderCapability;
 use App\Enums\StoryStatus;
 use App\Http\Controllers\Support\GenerationJobPresenter;
+use App\Http\Controllers\Support\GenerationProviderPresenter;
 use App\Http\Requests\GenerateStoryRequest;
 use App\Http\Requests\SaveStoryRequest;
 use App\Models\Project;
@@ -46,6 +48,7 @@ class StoryController extends Controller
             'storyJobActive' => GenerationJobPresenter::hasActive($storyJobs),
             'planJobActive' => GenerationJobPresenter::hasActive($planJobs),
             'storyIdea' => $storyJobs[0]['payload']['story_idea'] ?? '',
+            'textProvider' => GenerationProviderPresenter::present($video, [ProviderCapability::Text])['text'] ?? null,
         ]);
     }
 

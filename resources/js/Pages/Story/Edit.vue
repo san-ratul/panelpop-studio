@@ -5,6 +5,7 @@ import AppLayout from '@/Layouts/AppLayout.vue';
 import BaseButton from '@/Components/Form/BaseButton.vue';
 import FieldError from '@/Components/Form/FieldError.vue';
 import JobReports from '@/Components/JobReports.vue';
+import ProviderBadge from '@/Components/ProviderBadge.vue';
 import TextArea from '@/Components/Form/TextArea.vue';
 import TextInput from '@/Components/Form/TextInput.vue';
 import { buttonVariants } from '@/Components/Form/buttonVariants.js';
@@ -29,6 +30,10 @@ const props = defineProps({
     storyJobs: {
         type: Array,
         default: () => [],
+    },
+    textProvider: {
+        type: Object,
+        default: null,
     },
     storyJobActive: {
         type: Boolean,
@@ -264,6 +269,7 @@ if (props.storyJobActive || props.planJobActive) {
                     </TextArea>
 
                     <div class="mt-3 flex flex-wrap items-center gap-3">
+                        <ProviderBadge :info="textProvider" label="story generation" />
                         <BaseButton
                             type="submit"
                             :disabled="generationBusy"

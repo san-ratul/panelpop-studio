@@ -5,6 +5,7 @@ import AddDialogueLine from '@/Components/AddDialogueLine.vue';
 import AppLayout from '@/Layouts/AppLayout.vue';
 import CollapsibleSection from '@/Components/CollapsibleSection.vue';
 import JobReports from '@/Components/JobReports.vue';
+import ProviderBadge from '@/Components/ProviderBadge.vue';
 import BaseButton from '@/Components/Form/BaseButton.vue';
 import FieldError from '@/Components/Form/FieldError.vue';
 import SelectInput from '@/Components/Form/SelectInput.vue';
@@ -39,6 +40,10 @@ const props = defineProps({
     toleranceSeconds: {
         type: Number,
         default: 2,
+    },
+    generationProviders: {
+        type: Object,
+        default: () => ({}),
     },
     planJobs: {
         type: Array,
@@ -170,6 +175,11 @@ const animateForm = useForm({});
 const animatingSceneId = ref(null);
 
 const latestPlanJob = computed(() => props.planJobs[0] ?? null);
+
+// Which provider/model each pipeline stage uses — shown on every scene
+// card (image generation) and the animate controls (video generation).
+const imageProviderInfo = computed(() => props.generationProviders?.image ?? null);
+const videoProviderInfo = computed(() => props.generationProviders?.video ?? null);
 
 const anyJobActive = computed(() => props.planJobActive || props.imageJobActive || props.videoJobActive || props.referenceJobActive || props.voiceJobActive || props.pipelineJobActive);
 
@@ -619,6 +629,14 @@ if (anyJobActive.value) {
             <p v-if="animatedCostTotal && video.generation_mode === 'animated'">
                 Estimated cost to animate all {{ scenes.length }} scene(s): {{ animatedCostTotal }} (model {{ video.video_model }})
             </p>
+            <p class="flex items-center gap-2">
+                Scene planning text:
+                <ProviderBadge :info="generationProviders?.text ?? null" />
+                · Scene images:
+                <ProviderBadge :info="generationProviders?.image ?? null" />
+                · Scene video:
+                <ProviderBadge :info="generationProviders?.video ?? null" />
+            </p>
         </div>
 
         <div class="mt-4 flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
@@ -963,6 +981,7 @@ if (anyJobActive.value) {
                             Scene {{ scene.number }}
                         </span>
                         <span class="text-xs text-gray-500">{{ scene.duration_seconds }} s</span>
+                        <ProviderBadge :info="imageProviderInfo" label="image generation" />
                         <span
                             class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
                             :class="sceneStateBadge(scene).class"

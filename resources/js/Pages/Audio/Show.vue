@@ -146,6 +146,10 @@ watch(
 // library in a modal instead of the provider's static voice list.
 const isCatalogProvider = computed(() => props.voiceCatalogProvider === 'elevenlabs');
 
+// Local vs cloud badge for the active TTS provider (Local VoxCPM2 vs a
+// paid cloud voice provider).
+const ttsProviderLocal = computed(() => props.voiceCatalogProvider === 'voxcpm2');
+
 // ElevenLabs documents voice_settings.speed in 0.7–1.2 (values outside are
 // clamped server-side); OpenAI's Speech API documents 0.25–4.0.
 const speedLabel = computed(() => (isCatalogProvider.value ? 'Speed (0.7–1.2)' : 'Speed (0.25–4.0)'));
@@ -447,7 +451,14 @@ function formatDuration(ms) {
             <div class="flex flex-wrap items-center justify-between gap-4">
                 <div>
                     <h2 class="text-lg font-semibold text-gray-900">Voice generation</h2>
-                    <p class="mt-1 text-sm text-gray-600">
+                    <p class="mt-1 flex flex-wrap items-center gap-2 text-sm text-gray-600">
+                        <span
+                            class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                            :class="ttsProviderLocal ? 'bg-emerald-50 text-emerald-700' : 'bg-indigo-50 text-indigo-700'"
+                            :title="`Active TTS provider: ${voiceCatalogProvider ?? 'not configured'}`"
+                        >
+                            {{ ttsProviderLocal ? 'Local: VoxCPM2' : `Cloud: ${voiceCatalogProvider ?? 'none'}` }}
+                        </span>
                         <template v-if="narrationEnabled && dialogueEnabled">
                             Narration and dialogue lines are synthesized with the configured TTS provider.
                         </template>
