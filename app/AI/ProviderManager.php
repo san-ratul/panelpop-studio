@@ -53,6 +53,55 @@ final class ProviderManager
     }
 
     /**
+     * Resolves a SPECIFIC provider slug (e.g. an explicit user choice in
+     * the Image Studio) instead of the configured precedence. The slug is
+     * still validated against the registry and the capability.
+     */
+    public function resolveExplicit(string $slug, ProviderCapability $capability, ?Project $project = null): ResolvedProvider
+    {
+        $definition = $this->registry->definition($slug);
+
+        if ($definition === null) {
+            throw new ProviderConfigurationException(sprintf(
+                '"%s" is not a known %s provider.',
+                $slug,
+                $capability->value,
+            ));
+        }
+
+        if (! in_array($capability->value, $this->registry->capabilitiesFor($slug), true)) {
+            throw new ProviderConfigurationException(sprintf(
+                'The provider "%s" does not support %s generation.',
+                $slug,
+                $capability->value,
+            ));
+        }
+
+        // Prefer a saved provider setting row FOR THIS SLUG (user-owned
+        // first, then the global default) so credentials/config stored on
+        // the settings row apply to explicit selections too; fall back to
+        // no settings (local providers / env credentials).
+        $settings = ProviderSettings::query()
+            ->where('capability', $capability->value)
+            ->where('provider', $slug)
+            ->where('is_active', true)
+            ->when($project !== null, fn ($query) => $query->orderByRaw(
+                'CASE WHEN owner_user_id = ? THEN 0 WHEN owner_user_id IS NULL THEN 1 ELSE 2 END',
+                [$project->user_id],
+            ), fn ($query) => $query->orderBy('owner_user_id'))
+            ->orderBy('is_default', 'desc')
+            ->orderBy('id')
+            ->first();
+
+        if ($settings !== null && $settings->owner_user_id !== null
+            && $project !== null && $settings->owner_user_id !== $project->user_id) {
+            $settings = null;
+        }
+
+        return $this->resolveFromSlug($slug, $capability, $settings, 'explicit');
+    }
+
+    /**
      * Which provider slug WOULD be used for this capability (project
      * override → active global default setting → env), WITHOUT resolving
      * adapters or credentials. Consumers that only need the slug (e.g.
@@ -188,7 +237,7 @@ final class ProviderManager
 
         $credential = $this->credentials->resolve($settings, $capability);
 
-        if ($credential === null) {
+        if ($credential === null && $this->requiresCredential($definition)) {
             throw new ProviderConfigurationException($this->missingCredentialMessage($slug, $capability));
         }
 
@@ -209,6 +258,18 @@ final class ProviderManager
         }
 
         return $resolved;
+    }
+
+    /**
+     * Cloud providers always need a credential; local inference providers
+     * declare `requires_credential => false` in config/ai.php (their
+     * services run on this machine with no API key).
+     */
+    private function requiresCredential(array $definition): bool
+    {
+        $required = $definition['requires_credential'] ?? true;
+
+        return $required !== false;
     }
 
     private function modelFor(?ProviderSettings $settings, ProviderCapability $capability): ?string

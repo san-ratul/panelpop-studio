@@ -6,8 +6,11 @@ use App\AI\Fakes\FakeMusicProvider;
 use App\AI\Fakes\FakeTextProvider;
 use App\AI\Fakes\FakeTtsProvider;
 use App\AI\Fakes\FakeVideoProvider;
+use App\AI\Providers\ComfyUi\ComfyUiVideoProvider;
 use App\AI\Providers\ElevenLabs\ElevenLabsCostEstimator;
 use App\AI\Providers\ElevenLabs\ElevenLabsTtsProvider;
+use App\AI\Providers\LocalAi\LocalAiCostEstimator;
+use App\AI\Providers\Moss\MossImageProvider;
 use App\AI\Providers\OpenAI\OpenAICostEstimator;
 use App\AI\Providers\OpenAI\OpenAIImageProvider;
 use App\AI\Providers\OpenAI\OpenAITextProvider;
@@ -18,6 +21,7 @@ use App\AI\Providers\Replicate\ReplicateTtsProvider;
 use App\AI\Providers\Replicate\ReplicateVideoProvider;
 use App\AI\Providers\Runway\RunwayCostEstimator;
 use App\AI\Providers\Runway\RunwayVideoProvider;
+use App\AI\Providers\VoxCpm2\VoxCpm2TtsProvider;
 
 $budgetCeiling = env('DAILY_PROVIDER_BUDGET_USD');
 
@@ -152,6 +156,42 @@ return [
                 'image' => ReplicateImageProvider::class,
             ],
         ],
+        // Local MOSS-Image-SFT adapter (RTX 4070 workstation) through the
+        // helper inference service (local_ai/moss_service.py + config/
+        // local_ai.php). No API key: services bind to 127.0.0.1 only. The
+        // estimator records an explicit $0.000000 provider cost — local GPU
+        // inference is infrastructure, never a cloud bill.
+        'moss' => [
+            'label' => 'Local MOSS-Image-SFT',
+            'capabilities' => ['image'],
+            'requires_credential' => false,
+            'local' => true,
+            'adapters' => [
+                'image' => MossImageProvider::class,
+            ],
+        ],
+        // Local ComfyUI API adapter for Wan 2.2 TI2V-5B image-to-video
+        // (verified working generation: 832x480, 49 frames, 24 FPS).
+        'comfyui' => [
+            'label' => 'Local ComfyUI (Wan 2.2 TI2V-5B)',
+            'capabilities' => ['video'],
+            'requires_credential' => false,
+            'local' => true,
+            'adapters' => [
+                'video' => ComfyUiVideoProvider::class,
+            ],
+        ],
+        // Local VoxCPM2 TTS adapter (token-free context-aware TTS with
+        // zero-shot voice cloning via reference audio).
+        'voxcpm2' => [
+            'label' => 'Local VoxCPM2',
+            'capabilities' => ['tts'],
+            'requires_credential' => false,
+            'local' => true,
+            'adapters' => [
+                'tts' => VoxCpm2TtsProvider::class,
+            ],
+        ],
         'elevenlabs' => [
             // ElevenLabs text-to-speech (VERIFIED 2026-11-02 against
             // elevenlabs.io official docs — /docs/capabilities/text-to-speech
@@ -199,6 +239,9 @@ return [
         'runway' => RunwayCostEstimator::class,
         'replicate' => ReplicateCostEstimator::class,
         'elevenlabs' => ElevenLabsCostEstimator::class,
+        'moss' => LocalAiCostEstimator::class,
+        'comfyui' => LocalAiCostEstimator::class,
+        'voxcpm2' => LocalAiCostEstimator::class,
         'fake' => FakeCostEstimator::class,
     ],
 

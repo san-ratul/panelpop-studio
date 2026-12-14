@@ -56,6 +56,21 @@ final class PricingEngine
 
             $cost = $this->computeCost($units, $ratePerUnit, $pricingUnit);
 
+            // LOCAL GENERATION COST POLICY: local GPU inference must stay at
+            // exactly 0 credits — the global minimum generation charge does
+            // not apply to a $0.000000 infrastructure cost.
+            if ($pricingUnit === 'local_gpu') {
+                return $this->buildEstimate(
+                    $cost,
+                    $this->globalMarginBps(),
+                    $pricingUnit,
+                    'config',
+                    $sourceUrl,
+                    $verifiedAt,
+                    0,
+                );
+            }
+
             return $this->buildEstimate(
                 $cost,
                 $this->globalMarginBps(),
@@ -125,6 +140,20 @@ final class PricingEngine
      */
     private function configRatePerUnit(string $provider, string $model, ?string $resolution = null): ?array
     {
+        // LOCAL GENERATION COST POLICY: local GPU inference providers
+        // (moss / comfyui / voxcpm2) bill $0.000000 — local GPU time is
+        // infrastructure, never a cloud API bill, and never credits.
+        $definition = config("ai.providers.{$provider}");
+
+        if (is_array($definition) && ($definition['local'] ?? false) === true) {
+            return [
+                '0',
+                'local_gpu',
+                null,
+                null,
+            ];
+        }
+
         // Video models (Replicate primary, Runway alternative): USD per
         // output second at the requested resolution tier, else the catalog's
         // default resolution.
