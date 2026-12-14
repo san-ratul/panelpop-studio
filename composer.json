@@ -46,6 +46,10 @@
             "Composer\\Config::disableProcessTimeout",
             "@php artisan dev"
         ],
+        "queue": [
+            "Composer\\Config::disableProcessTimeout",
+            "@php artisan queue:work --sleep=1 --backoff=5 --timeout=3600 --memory=512"
+        ],
         "test": [
             "@php artisan config:clear --ansi @no_additional_args",
             "@php artisan test"
