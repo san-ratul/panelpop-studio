@@ -30,6 +30,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
     'image_asset_id',
     'narration_audio_asset_id',
     'video_asset_id',
+    'lipsync_asset_id',
+    'lipsync_status',
+    'lipsync_stale_at',
+    'lipsync_meta',
 ])]
 class Scene extends Model
 {
@@ -43,6 +47,8 @@ class Scene extends Model
             'duration_seconds' => 'decimal:2',
             'speech_bubble_settings' => 'array',
             'rendered_at' => 'datetime',
+            'lipsync_stale_at' => 'datetime',
+            'lipsync_meta' => 'array',
         ];
     }
 
