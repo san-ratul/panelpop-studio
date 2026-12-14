@@ -64,12 +64,14 @@ const productLinks = computed(() => {
     if (props.project) {
         links.push(
             { label: 'Characters', href: route('characters.index', props.project.id), icon: 'characters', components: ['Characters/Index', 'Characters/Edit'] },
+            { label: 'Image Studio', href: route('studio.show', props.project.id), icon: 'storyboard', components: ['ImageStudio/Index'] },
         );
     }
 
     if (props.project && props.video) {
         links.push(
             { label: 'Audio', href: route('audio.show', [props.project.id, props.video.id]), icon: 'audio', components: ['Audio/Show'] },
+            { label: 'Video Editor', href: route('editor.show', [props.project.id, props.video.id]), icon: 'storyboard', components: ['Editor/Show'] },
             { label: 'Render', href: route('render.show', [props.project.id, props.video.id]), icon: 'render', components: ['Render/Show'] },
         );
     }
@@ -79,6 +81,7 @@ const productLinks = computed(() => {
 
 const settingsLinks = computed(() => [
     { label: 'Voice library', href: route('voices.index'), icon: 'audio', components: ['Voices/Index'] },
+    { label: 'Voice Studio', href: route('voice-studio.index'), icon: 'audio', components: ['VoiceStudio/Index'] },
     { label: 'AI providers', href: route('provider-settings.index'), icon: 'providers', components: ['Settings/Providers'] },
     { label: 'Account', href: route('password.edit'), icon: 'account', components: ['Settings/Password'] },
 ]);
